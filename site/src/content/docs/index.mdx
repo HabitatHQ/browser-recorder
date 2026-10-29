@@ -5,10 +5,14 @@ template: splash
 hero:
   tagline: Capture the evidence for a bug report into a portable zip. No account, telemetry, or upload service.
   actions:
+    - text: Add to Chrome
+      link: https://chromewebstore.google.com/detail/browser-recorder/cdmkfloiddglcmgphiehkkllfophciig
+      icon: external
     - text: Read the guide
       link: /browser-recorder/guide/
       icon: right-arrow
-    - text: Download from Releases
+      variant: secondary
+    - text: GitHub Releases
       link: https://github.com/HabitatHQ/browser-recorder/releases
       icon: external
       variant: minimal
@@ -23,6 +27,19 @@ optional video, then bundles the selected evidence into a portable `.zip`.
 **No account, telemetry, or upload service.** Captures use browser-managed local
 storage; exports are files under your control. Exports can contain sensitive page
 data, and request replay sends a real, potentially authenticated request.
+
+## Install
+
+**Now available on the [Chrome Web Store](https://chromewebstore.google.com/detail/browser-recorder/cdmkfloiddglcmgphiehkkllfophciig).**
+Click **Add to Chrome**, then confirm **Add extension**—no Developer mode required.
+Pin Browser Recorder in Chrome's Extensions menu for quick access.
+
+For **Firefox 128+**, download `browser-recorder-<version>-firefox.zip` from
+[GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases).
+Chrome ZIPs are also available there as a manual alternative.
+See the [installation guide](/browser-recorder/guide/#installation) for unpacked
+Chrome and temporary Firefox installation steps. Firefox temporary add-ons are
+removed when Firefox restarts.
 
 ## What you get
 
@@ -84,11 +101,19 @@ with the default empty allowlist pins the focused host for the current browser
 session. Click **Export** to review the retained window. An explicit session
 suspends all continuous capture until it stops or is discarded.
 
-Download the browser-specific
-`browser-recorder-<version>-chrome.zip` or
-`browser-recorder-<version>-firefox.zip` from
-[GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases).
-Firefox requires version 128 or newer.
+## Screenshots
+
+### Capture controls
+
+![Browser Recorder capture controls beside an example page](../../assets/screenshots/sidepanel.png)
+
+### Annotate a screenshot
+
+![Screenshot annotation editor with arrow, rectangle, and redaction tools](../../assets/screenshots/annotation.png)
+
+### Review and export
+
+![Bug report editor with captured-data counts, report fields, and Export ZIP](../../assets/screenshots/recorder.png)
 
 ## License
 

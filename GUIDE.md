@@ -2,15 +2,21 @@
 
 ## Installation
 
-Download the browser-specific zip from [GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases), then extract it.
-
 ### Chrome
 
-1. Open `chrome://extensions`.
-2. Enable **Developer mode**.
-3. Click **Load unpacked** and select the extracted `browser-recorder-<version>-chrome` folder.
+1. Open [Browser Recorder on the Chrome Web Store](https://chromewebstore.google.com/detail/browser-recorder/cdmkfloiddglcmgphiehkkllfophciig).
+2. Click **Add to Chrome**, then confirm **Add extension**.
+3. Pin Browser Recorder in Chrome's Extensions menu for quick access.
+
+No Developer mode is needed for the store version.
+
+#### Manual alternative
+
+Download `browser-recorder-<version>-chrome.zip` from [GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases) and extract it. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted folder.
 
 ### Firefox 128+
+
+Download `browser-recorder-<version>-firefox.zip` from [GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases), then extract it.
 
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Click **Load Temporary Add-on** and select `manifest.json` from the extracted `browser-recorder-<version>-firefox` folder.

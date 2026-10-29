@@ -47,9 +47,7 @@ pnpm test:mutation     # Stryker against deterministic policy cores
 pnpm lint              # biome check src
 ```
 
-To load the built extension:
-
-- Chrome: open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, select `.output/chrome-mv3/`.
+For a local unpacked Chrome build, open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** to select `.output/chrome-mv3/`. The published extension is available from the [Chrome Web Store](https://chromewebstore.google.com/detail/browser-recorder/cdmkfloiddglcmgphiehkkllfophciig).
 - Firefox 128+: open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on**, select `manifest.json` inside `.output/firefox-mv3/`. (Temporary add-ons are removed on browser restart.)
 
 ## CLI (workspace package)

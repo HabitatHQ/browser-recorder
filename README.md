@@ -6,7 +6,7 @@ Browser Recorder has no account, telemetry, or upload service. Captures use brow
 
 [![Latest release](https://img.shields.io/github/v/release/HabitatHQ/browser-recorder?label=release)](https://github.com/HabitatHQ/browser-recorder/releases/latest) ![License](https://img.shields.io/badge/license-AGPL--3.0-blue) ![Chrome MV3](https://img.shields.io/badge/Chrome-MV3-4285F4) ![Firefox MV3](https://img.shields.io/badge/Firefox-MV3-FF7139)
 
-![Popup](docs/store/popup.png)
+**Now available on the [Chrome Web Store](https://chromewebstore.google.com/detail/browser-recorder/cdmkfloiddglcmgphiehkkllfophciig).** Install directly in Chrome—no Developer mode required.
 
 ## What you get
 
@@ -31,9 +31,15 @@ Every request also has a **curl** button in the review and exported report. Capt
 
 ## Install
 
-Download the browser-specific asset from [GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases):
+### Chrome
 
-- **Chrome:** `browser-recorder-<version>-chrome.zip` → extract it → open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select the extracted folder.
+Install [Browser Recorder from the Chrome Web Store](https://chromewebstore.google.com/detail/browser-recorder/cdmkfloiddglcmgphiehkkllfophciig): click **Add to Chrome**, then confirm **Add extension**.
+
+### Manual installation / Firefox
+
+Browser-specific ZIPs are also available from [GitHub Releases](https://github.com/HabitatHQ/browser-recorder/releases):
+
+- **Chrome (manual alternative):** `browser-recorder-<version>-chrome.zip` → extract it → open `chrome://extensions` → enable **Developer mode** → **Load unpacked** → select the extracted folder.
 - **Firefox 128+:** `browser-recorder-<version>-firefox.zip` → extract it → open `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → select the extracted `manifest.json`.
 
 Firefox temporary add-ons are removed when Firefox restarts. Pin the extension icon for quick access. Full setup and browser-specific capture details are in [GUIDE.md](GUIDE.md).
@@ -46,6 +52,20 @@ Firefox temporary add-ons are removed when Firefox restarts. Pin the extension i
 4. Edit the report, review sensitive data and included artifacts, then click **Export ZIP**.
 
 For unplanned problems, turn on **Continuous capture → Always on**. The default rolling data window is five minutes, but capture is restricted by the configured site scope. If the default allowlist is empty, enabling it pins the focused host for the current browser session. Click **Export** to review the retained window. Starting an explicit session suspends all continuous capture until that session stops or is discarded.
+
+## Screenshots
+
+### Capture controls
+
+![Browser Recorder capture controls beside an example page](docs/screenshots/sidepanel.png)
+
+### Annotate a screenshot
+
+![Screenshot annotation editor with arrow, rectangle, and redaction tools](docs/screenshots/annotation.png)
+
+### Review and export
+
+![Bug report editor with captured-data counts, report fields, and Export ZIP](docs/screenshots/recorder.png)
 
 ## CLI
 
