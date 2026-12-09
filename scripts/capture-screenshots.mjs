@@ -15,10 +15,10 @@
 //   HEADLESS=1   run without a visible window (extension pages still render
 //                via Chromium's new headless mode)
 
-import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -86,38 +86,28 @@ async function frameForStore(context, pngBuffer) {
   return framed;
 }
 
-// Drives the recorder into its annotation view by seeding a standalone
-// screenshot (written to OPFS + session storage from an extension page, exactly
-// as the background does) and opening recorder.html?mode=screenshot.
-async function captureAnnotation(context, extId, samplePng) {
-  const page = await context.newPage();
-  await page.setViewportSize({ width: 1120, height: 720 });
-  // Open an extension page first so chrome.* and the extension-origin OPFS are
-  // reachable, then plant the sample screenshot the recorder will pick up.
-  await page.goto(`chrome-extension://${extId}/recorder.html`, {
+// Exercise the real standalone producer so screenshots follow its current report contract.
+async function captureAnnotation(context, extId, seedPage) {
+  const controller = await context.newPage();
+  await controller.goto(`chrome-extension://${extId}/options.html`, {
     waitUntil: "domcontentloaded",
   });
-  const b64 = samplePng.toString("base64");
-  await page.evaluate(async (data) => {
-    const filename = "chrome-recorder-screenshot-sample.png";
-    const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-    const dir = await navigator.storage.getDirectory();
-    const handle = await dir.getFileHandle(filename, { create: true });
-    const w = await handle.createWritable();
-    await w.write(bytes.buffer);
-    await w.close();
-    await chrome.storage.session.set({ screenshotFilenames: [filename] });
-  }, b64);
-
-  await page.goto(`chrome-extension://${extId}/recorder.html?mode=screenshot`, {
-    waitUntil: "networkidle",
-  });
-  await page.waitForSelector("canvas", { timeout: 15_000 }).catch(() => {
-    console.warn("  (annotation canvas not found)");
-  });
-  await page.waitForTimeout(600);
+  await controller.evaluate(async (url) => {
+    const [tab] = await chrome.tabs.query({ url });
+    if (!tab?.id) throw new Error("Screenshot sample tab is unavailable");
+    await chrome.tabs.update(tab.id, { active: true });
+  }, seedPage.url());
+  const created = context.waitForEvent("page", { timeout: 15_000 });
+  const result = await controller.evaluate(() =>
+    chrome.runtime.sendMessage({ type: "take-screenshot" })
+  );
+  if (!result?.ok) throw new Error(result?.error ?? "Screenshot capture was not accepted");
+  const page = await created;
+  await page.setViewportSize({ width: 1120, height: 720 });
+  await page.waitForSelector("canvas", { timeout: 15_000 });
   const shot = await page.screenshot({ type: "png" });
   await page.close();
+  await controller.close();
   return shot;
 }
 
@@ -148,7 +138,8 @@ async function captureSidePanel(context, extId, pagePng) {
   await comp.setViewportSize({ width: WIN_W + PAD * 2, height: WIN_H + PAD * 2 });
   const pageUrl = `data:image/png;base64,${pagePng.toString("base64")}`;
   const panelUrl = `data:image/png;base64,${panelPng.toString("base64")}`;
-  const dot = (c) => `<span style="width:12px;height:12px;border-radius:50%;background:${c}"></span>`;
+  const dot = (c) =>
+    `<span style="width:12px;height:12px;border-radius:50%;background:${c}"></span>`;
   await comp.setContent(
     `<!doctype html><html><body style="margin:0;padding:${PAD}px;background:transparent;
         font-family:system-ui,sans-serif">
@@ -190,10 +181,7 @@ async function main() {
     headless: HEADLESS,
     channel: HEADLESS ? "chromium" : undefined,
     colorScheme: "light",
-    args: [
-      `--disable-extensions-except=${EXT_DIR}`,
-      `--load-extension=${EXT_DIR}`,
-    ],
+    args: [`--disable-extensions-except=${EXT_DIR}`, `--load-extension=${EXT_DIR}`],
   });
 
   // The background service worker URL carries the extension's runtime ID.
@@ -252,7 +240,7 @@ async function main() {
 
   // Annotation view (needs a seeded screenshot, so it's captured separately).
   if (samplePng) {
-    const rawAnno = await captureAnnotation(context, extId, samplePng);
+    const rawAnno = await captureAnnotation(context, extId, seed);
     const annoReadme = resolve(README_DIR, "annotation.png");
     await writeFile(annoReadme, rawAnno);
     console.log(`✓ README annotation → ${annoReadme}`);

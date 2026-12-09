@@ -42,7 +42,7 @@ describe("applyNetworkEdits", () => {
     expect(ev.requestBody).not.toContain("hunter2");
     expect(ev.requestBody).not.toContain("a@b.com");
     expect(ev.requestBody).toContain("[REDACTED]");
-    expect(ev.requestHeaders?.authorization).toBe("[REDACTED]");
+    expect(ev.requestHeaders?.authorization).toBe("Bearer [REDACTED]");
     expect(ev.requestHeaders?.accept).toBe("*/*"); // untouched
     expect(ev.responseBody).toBe("ok"); // not requested → untouched
     expect(out.redactedCount).toBe(2);

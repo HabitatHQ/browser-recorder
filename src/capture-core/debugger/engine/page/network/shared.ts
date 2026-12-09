@@ -1,6 +1,5 @@
 import { getRequestBodyPreview, shouldCaptureTextContent } from "../serializer";
 import type { Reporter } from "../types";
-import { sanitizeCapturedBody } from "../utils";
 
 export const scheduleBackgroundTask = (
   reporter: Reporter,
@@ -26,11 +25,11 @@ export const getRequestBodyPreviewAsync = (
   reporter: Reporter,
   body: unknown,
   stringifyValue: (value: unknown) => string,
-  contentType = ""
+  _contentType = ""
 ): Promise<string | undefined> => {
   return new Promise((resolve) => {
     scheduleBackgroundTask(reporter, () => {
-      resolve(sanitizeCapturedBody(getRequestBodyPreview(body, stringifyValue), contentType));
+      resolve(getRequestBodyPreview(body, stringifyValue));
     });
   });
 };
@@ -49,7 +48,8 @@ export const getTextBodyPreviewAsync = (
       }
 
       try {
-        resolve(sanitizeCapturedBody(await readBody(), contentType));
+        const body = await readBody();
+        resolve(body.length <= 1_000_000 ? body : undefined);
       } catch (error) {
         reporter.reportNonFatalError(errorContext, error);
         resolve(undefined);

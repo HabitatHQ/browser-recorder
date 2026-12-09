@@ -1,3 +1,5 @@
+import type { DebuggerPerformanceEvent } from "@browser-recorder/core";
+export type { DebuggerPerformanceEvent } from "@browser-recorder/core";
 import type {
   DISCARD_SESSION_MESSAGE,
   ENSURE_PAGE_RUNTIME_MESSAGE,
@@ -67,7 +69,8 @@ export type DebuggerEvent =
   | DebuggerConsoleEvent
   | DebuggerNetworkEvent
   | DebuggerWebSocketEvent
-  | DebuggerSSEEvent;
+  | DebuggerSSEEvent
+  | DebuggerPerformanceEvent;
 
 export interface DebuggerSessionSnapshot {
   sessionId: string;

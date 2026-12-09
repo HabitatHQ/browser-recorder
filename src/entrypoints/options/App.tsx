@@ -1,5 +1,6 @@
 import { Logo } from "@/components/logo";
 import { RecoveryControls } from "@/components/recovery-controls";
+import { RedactionOptionsControl } from "@/components/redaction-options";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -266,8 +267,8 @@ export default function App() {
     setIsDirty(true);
   };
 
-  const toggleNetwork = (key: keyof NetworkFilterConfig) => {
-    setNetworkFilter((n) => ({ ...n, [key]: !n[key as keyof typeof n] }));
+  const toggleNetwork = (key: "captureRequestBodies" | "captureXhrFetchResponseBodies") => {
+    setNetworkFilter((n) => ({ ...n, [key]: !n[key] }));
     setIsDirty(true);
   };
 
@@ -533,6 +534,20 @@ export default function App() {
                 onChange={() => toggleNetwork("captureXhrFetchResponseBodies")}
               />
             </div>
+
+            <RedactionOptionsControl
+              idPrefix="capture-redaction"
+              value={networkFilter.redaction}
+              onChange={(redaction) => {
+                setNetworkFilter((current) => ({ ...current, redaction }));
+                setIsDirty(true);
+              }}
+            />
+            <p className="text-xs text-muted-foreground">
+              Applies to future captures, including resource-timing URLs. Credential-like and
+              protected headers remain omitted in every format. Full replacement discloses the least
+              information; a suffix deliberately reveals part of the value.
+            </p>
           </div>
         </section>
 

@@ -1,7 +1,7 @@
 import { toHeaderRecord } from "../../headers";
 import { getRequestBodyPreview, shouldCaptureTextContent } from "../../serializer";
 import type { Reporter } from "../../types";
-import { redactSensitiveQueryParams, sanitizeCapturedBody, toAbsoluteUrl } from "../../utils";
+import { redactSensitiveQueryParams, toAbsoluteUrl } from "../../utils";
 import type { NetworkCapturePolicy } from "../policy";
 import { getRequestBodyPreviewAsync, getTextBodyPreviewAsync } from "../shared";
 import type { FetchCaptureContext } from "./types";
@@ -42,7 +42,7 @@ const getFetchRequestBodyPreview = async (
     (input instanceof Request ? (input.headers.get("content-type") ?? "") : "");
   const initBodyPreview = getRequestBodyPreview(init?.body, stringifyValue);
   if (initBodyPreview) {
-    return sanitizeCapturedBody(initBodyPreview, contentType);
+    return initBodyPreview;
   }
 
   if (!(input instanceof Request) || !shouldCaptureTextContent(contentType)) {
@@ -55,7 +55,8 @@ const getFetchRequestBodyPreview = async (
   }
 
   try {
-    return sanitizeCapturedBody(await input.clone().text(), contentType);
+    const body = await input.clone().text();
+    return body.length <= 1_000_000 ? body : undefined;
   } catch (error) {
     reporter.reportNonFatalError(
       "Failed to capture fetch request body in debugger instrumentation",

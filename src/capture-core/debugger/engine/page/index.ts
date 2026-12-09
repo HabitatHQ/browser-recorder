@@ -9,7 +9,13 @@ import { type PerformancePayload, installPerformanceCapture } from "./performanc
 import { createStringifyValue } from "./serializer";
 import type { ConsoleLevel } from "./types";
 import { installUncaughtExceptionCapture } from "./uncaught";
-import { createNonFatalReporter, truncate } from "./utils";
+import {
+  configureCaptureRedaction,
+  createNonFatalReporter,
+  redactSensitiveQueryParams,
+  sanitizeCapturedBody,
+  truncate,
+} from "./utils";
 
 interface PageRuntimeConfig {
   fullSelectorPath?: boolean;
@@ -20,14 +26,20 @@ interface PageRuntimeConfig {
 
 export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void {
   const scope = window as Window & {
-    [INSTALL_FLAG]?: boolean;
+    [INSTALL_FLAG]?: (next: PageRuntimeConfig) => void;
+    __recorderCaptureConfig?: PageRuntimeConfig;
   };
+  // The injected handoff must not leave the private key on a public global.
+  scope.__recorderCaptureConfig = undefined;
 
   if (scope[INSTALL_FLAG]) {
+    scope[INSTALL_FLAG](config);
     return;
   }
 
-  scope[INSTALL_FLAG] = true;
+  let currentConfig = config;
+  const policy = compileNetworkCapturePolicy(config.network);
+  configureCaptureRedaction(config.network?.redaction, config.network?.redactionKey);
 
   const diagnostics = createPageDiagnostics(window);
   const reporter = diagnostics.createReporter(createNonFatalReporter());
@@ -85,16 +97,40 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
   };
 
   const postWebSocket = (payload: WebSocketPayload) => {
-    enqueueEvent({ kind: "websocket", timestamp: Date.now(), ...payload });
+    if (!policy.shouldCaptureUrl(payload.url)) return;
+    enqueueEvent({
+      kind: "websocket",
+      timestamp: Date.now(),
+      ...payload,
+      url: redactSensitiveQueryParams(payload.url),
+      data: sanitizeCapturedBody(payload.data, ""),
+    });
   };
 
   const postSSE = (payload: SSEPayload) => {
-    enqueueEvent({ kind: "sse", timestamp: Date.now(), ...payload });
+    if (!policy.shouldCaptureUrl(payload.url)) return;
+    enqueueEvent({
+      kind: "sse",
+      timestamp: Date.now(),
+      ...payload,
+      url: redactSensitiveQueryParams(payload.url),
+      data: sanitizeCapturedBody(payload.data, ""),
+    });
   };
 
   // Performance payloads carry their own (timeOrigin-derived) timestamp, so the
   // long task / vital lands on the timeline when it happened, not when it flushed.
   const postPerformance = (payload: PerformancePayload) => {
+    if (!currentConfig.performance) return;
+    if (payload.metric === "resource") {
+      if (!policy.shouldCaptureUrl(payload.name)) return;
+      enqueueEvent({
+        kind: "performance",
+        ...payload,
+        name: redactSensitiveQueryParams(payload.name),
+      });
+      return;
+    }
     enqueueEvent({ kind: "performance", ...payload });
   };
 
@@ -108,23 +144,32 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
 
   try {
     installNetworkCapture(
-      { diagnostics, reporter, policy: compileNetworkCapturePolicy(config.network), postNetwork },
+      { diagnostics, reporter, policy, postNetwork },
       { postWebSocket, postSSE }
     );
   } catch (error) {
     reporter.reportNonFatalError("Failed to install network capture in debugger runtime", error);
   }
 
-  if (config.performance) {
-    try {
-      installPerformanceCapture({ reporter, postPerformance });
-    } catch (error) {
-      reporter.reportNonFatalError(
-        "Failed to install performance capture in debugger runtime",
-        error
-      );
+  let performanceInstalled = false;
+  const updateConfig = (next: PageRuntimeConfig) => {
+    currentConfig = next;
+    Object.assign(policy, compileNetworkCapturePolicy(next.network));
+    configureCaptureRedaction(next.network?.redaction, next.network?.redactionKey);
+    if (next.performance && !performanceInstalled) {
+      try {
+        installPerformanceCapture({ reporter, postPerformance });
+        performanceInstalled = true;
+      } catch (error) {
+        reporter.reportNonFatalError(
+          "Failed to install performance capture in debugger runtime",
+          error
+        );
+      }
     }
-  }
+  };
+  scope[INSTALL_FLAG] = updateConfig;
+  updateConfig(config);
 
   const flushOnPageHide = () => {
     flushEventQueue();

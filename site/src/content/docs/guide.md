@@ -89,6 +89,11 @@ Credential-like headers are omitted and recognised sensitive URL/body values are
 automatically redacted during capture; this does not guarantee every secret is
 found or other artifacts are safe.
 
+**Known limitation:** turning off **Console** or **Interactions** does not currently
+prevent their collection or local storage. Do not treat those capture switches
+as privacy boundaries. Exclude unwanted channel data using **Include in export**,
+and separately review notes and other artifacts before sharing.
+
 ![Options](../../assets/screenshots/options.png)
 
 | Channel | What it records |
@@ -111,6 +116,26 @@ Video is written to local OPFS and can be downloaded separately from report revi
 Firefox's picker-mediated session video has its own browser controls and does not
 use the Chrome encoder settings.
 
+### Text redaction formats
+
+**Options → Network filter → Redaction format** controls recognised sensitive URL
+and body values in future captures, including resource-timing URLs:
+
+- **Replace with [REDACTED]** is the default and discloses the least information.
+- **Keep a visible suffix** preserves the last 1–16 Unicode characters. Values no
+  longer than the chosen suffix remain fully redacted; this mode deliberately
+  reveals part of longer values.
+- **Keyed digest** replaces a value with an HMAC-SHA-256 identifier. Equal values
+  correlate within a capture; separate captures use fresh private keys. Keys are
+  not included in exported reports. This is pseudonymisation, not encryption.
+
+The report's **Network privacy** section offers the same formats for additional
+selected export redactions. Already-discarded characters cannot be recovered:
+changing format does not reveal a suffix or compute the original digest from an
+older fully masked value. Credential-like and protected headers remain omitted
+in every format. These controls do not change screenshot pixels, static HTML,
+console text, or the separate session replay masking.
+
 ### Session replay input masking
 
 Session replay masking applies to native text inputs, textareas, selects, and
@@ -127,6 +152,17 @@ Screenshot and DOM actions also work without a session. A standalone screenshot
 opens its own annotation/review page; a standalone DOM snapshot opens its own review
 page for an HTML download. These files are not retroactively attached to a later
 session.
+
+Standalone review pages retain their own saved artifact and annotation state
+across refreshes. Reopening **Annotate** restores the saved layers; **Undo** and
+**Clear** are explicit editing actions. Exporting or deleting an artifact cleans
+up that report's saved files without consuming other open standalone reports.
+
+For a single standalone screenshot, click **Done**, then **Copy image** to put the
+final PNG—including saved annotations/redactions—on the clipboard. Copying does
+not download, upload, close, or delete the report. Paste into the destination
+application yourself. Clipboard denial/unavailability is shown as an error;
+**Download PNG** remains available. Drag-to-app sharing is not provided.
 
 ![Annotation editor](../../assets/screenshots/annotation.png)
 
@@ -176,15 +212,15 @@ Continuous-capture video is memory-only and is lost on restart.
 ### Review and privacy
 
 Review is the point to decide what to share, not a guarantee that an artifact is
-safe. Capture-time handling omits credential-like headers and automatically
-redacts recognised sensitive values in supported URL/body fields. In **Network
-privacy**, the export review flags possible secrets and lets you opt in to redact
-selected detected fields; unchecked values remain. Removing a request removes the
-complete request, including URL and fields, from report artifacts—no dropped-request
-placeholder is exported. **Include in export** lets you omit available large
-artifacts such as video. Inspect the ZIP before sharing: DOM, screenshots, video,
-replay, metadata, and unrecognised sensitive values may expose page or user
-information.
+safe. Capture-time handling omits credential-like headers and formats recognised
+sensitive values according to the selected redaction mode. In **Network privacy**,
+the export review flags possible secrets and lets you opt in to redact selected
+detected fields; unchecked values remain. Removing a request removes its recorded
+URL/fields and matching resource-timing entries before timeline, HTML, summaries,
+and channel files are built—no dropped-request placeholder is exported.
+Independently captured page content, user notes, screenshots, DOM, or replay can
+still contain the same information. **Include in export** lets you omit available
+large artifacts such as video. Inspect the exported ZIP before sharing.
 
 ### Replaying a request
 
@@ -216,9 +252,9 @@ Every ZIP includes `README.md`, `report.md`, `report.html`, and `metadata.json`.
 Other files depend on captured events and review selections:
 
 - `events.json` when there are timeline events; `console.json`, `network.json`, and
-  `interactions.json` when their selected channels have events. WebSocket and SSE
-  events are represented within `network.json`/the merged timeline, not separate
-  per-protocol files.
+  `interactions.json` when their selected channels have events. `network.json`
+  contains a chronological, kind-tagged array of HTTP, WebSocket, and SSE events;
+  those streams are also present in the merged timeline, not separate per-protocol files.
 - `performance.json` when performance data exists.
 - `screenshot-N.png` and `dom-snapshot-N.html` when selected screenshots and DOM
   snapshots are available.

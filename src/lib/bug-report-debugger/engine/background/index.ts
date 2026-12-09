@@ -8,18 +8,11 @@ import {
   PAGE_EVENT_MESSAGE,
   START_SESSION_MESSAGE,
 } from "@/capture-core/debugger/constants";
-import type { NetworkCapturePolicyInput } from "@/capture-core/debugger/engine/page/network/policy";
 import type { DebuggerRuntimeResponse } from "@/capture-core/debugger/types";
 import { reportNonFatalError } from "@/shared/lib/errors";
 import { isDebuggerRuntimeMessage } from "../../messaging";
-import { executeDebuggerScript } from "./injection";
+import type { BridgeCaptureConfig } from "./injection";
 import { createDebuggerSessionStore } from "./session-store";
-
-interface BridgeCaptureConfig {
-  fullSelectorPath?: boolean;
-  performance?: boolean;
-  network?: NetworkCapturePolicyInput;
-}
 
 export interface DebuggerBridge {
   startSession(
@@ -124,23 +117,8 @@ export function registerDebuggerBackgroundListeners(
   });
 
   return {
-    startSession: async (tabId, captureConfig?) => {
-      const config = {
-        fullSelectorPath: captureConfig?.fullSelectorPath ?? true,
-        performance: captureConfig?.performance ?? false,
-        network: captureConfig?.network,
-      };
-      await executeDebuggerScript({
-        target: { tabId },
-        world: "MAIN",
-        func: (cfg: typeof config) => {
-          (window as Window & { __recorderCaptureConfig?: typeof cfg }).__recorderCaptureConfig =
-            cfg;
-        },
-        args: [config],
-      });
-      return store.startSession({ captureTabId: tabId, captureType: "screenshot" });
-    },
+    startSession: (tabId, captureConfig) =>
+      store.startSession({ captureTabId: tabId, captureType: "screenshot" }, captureConfig),
     discardSession: (sessionId) => store.discardSession(sessionId),
   };
 }

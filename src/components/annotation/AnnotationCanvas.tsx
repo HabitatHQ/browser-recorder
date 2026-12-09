@@ -1,35 +1,9 @@
+import type { AnnotationLayer as Layer, AnnotationPoint as Point } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ArrowUpRight, Check, EyeOff, Square, Trash2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type ToolType = "arrow" | "rect" | "blur";
-
-interface Point {
-  x: number;
-  y: number;
-}
-
-interface ArrowLayer {
-  kind: "arrow";
-  start: Point;
-  end: Point;
-  color: string;
-}
-
-interface RectLayer {
-  kind: "rect";
-  start: Point;
-  end: Point;
-  color: string;
-}
-
-interface BlurLayer {
-  kind: "blur";
-  start: Point;
-  end: Point;
-}
-
-type Layer = ArrowLayer | RectLayer | BlurLayer;
 
 const COLORS = [
   { value: "#ef4444", label: "Red" },
@@ -123,11 +97,17 @@ function drawLayer(
 
 export interface AnnotationCanvasProps {
   imageDataUrl: string;
-  onDone: (annotatedBlob: Blob) => void;
+  initialLayers: Layer[];
+  onDone: (annotatedBlob: Blob, layers: Layer[]) => void | Promise<void>;
   onCancel: () => void;
 }
 
-export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationCanvasProps) {
+export function AnnotationCanvas({
+  imageDataUrl,
+  initialLayers,
+  onDone,
+  onCancel,
+}: AnnotationCanvasProps) {
   const imgRef = useRef<HTMLImageElement>(null);
   const backingRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
@@ -135,16 +115,18 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
 
   const [tool, setTool] = useState<ToolType>("arrow");
   const [color, setColor] = useState(COLORS[0].value);
-  const [layers, setLayers] = useState<Layer[]>([]);
+  const [layers, setLayers] = useState<Layer[]>(initialLayers);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgSize, setImgSize] = useState<{ w: number; h: number } | null>(null);
   const [cancelPending, setCancelPending] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const dragging = useRef(false);
   const dragStart = useRef<Point>({ x: 0, y: 0 });
   const currentTool = useRef<ToolType>("arrow");
   const currentColor = useRef(COLORS[0].value);
-  const layersRef = useRef<Layer[]>([]);
+  const layersRef = useRef<Layer[]>(initialLayers);
 
   useEffect(() => {
     currentTool.current = tool;
@@ -238,17 +220,7 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
     } else if (t === "rect") {
       drawRect(overlayCtx, dragStart.current, pos, currentColor.current);
     } else {
-      const backCtx = backing.getContext("2d");
-      if (!backCtx) return;
-      const tempCanvas = document.createElement("canvas");
-      tempCanvas.width = backing.width;
-      tempCanvas.height = backing.height;
-      const tempCtx = tempCanvas.getContext("2d") as CanvasRenderingContext2D;
-      tempCtx.drawImage(backing, 0, 0);
-      drawBlur(overlayCtx, tempCanvas, dragStart.current, pos);
-      backCtx.clearRect(0, 0, backing.width, backing.height);
-      backCtx.drawImage(img, 0, 0);
-      for (const layer of layersRef.current) drawLayer(backCtx, layer, tempCanvas);
+      drawBlur(overlayCtx, backing, dragStart.current, pos);
     }
   }
 
@@ -280,20 +252,24 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
     setLayers([]);
   }
 
-  function handleDone() {
+  async function handleDone() {
     const img = imgRef.current;
+    const savedLayers = layersRef.current;
     if (!img) return;
     const offscreen = document.createElement("canvas");
     offscreen.width = img.naturalWidth;
     offscreen.height = img.naturalHeight;
     const ctx = offscreen.getContext("2d");
-    if (!ctx) return;
+    if (!ctx) {
+      setError("Canvas rendering is unavailable. Cancel to return to the report.");
+      return;
+    }
     ctx.drawImage(img, 0, 0);
 
     const scaleX = img.naturalWidth / (imgSize?.w ?? img.naturalWidth);
     const scaleY = img.naturalHeight / (imgSize?.h ?? img.naturalHeight);
 
-    for (const layer of layersRef.current) {
+    for (const layer of savedLayers) {
       if (layer.kind === "arrow") {
         drawArrow(
           ctx,
@@ -318,9 +294,20 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
       }
     }
 
-    offscreen.toBlob((blob) => {
-      if (blob) onDone(blob);
-    }, "image/png");
+    setSaving(true);
+    setError(null);
+    try {
+      const { promise, resolve, reject } = Promise.withResolvers<Blob>();
+      offscreen.toBlob((result) => {
+        if (result) resolve(result);
+        else reject(new Error("Could not render the annotated PNG"));
+      }, "image/png");
+      await onDone(await promise, savedLayers);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
   }
 
   function onImgLoad() {
@@ -340,7 +327,20 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
 
   return (
     <div className="fixed inset-0 flex bg-black/80" ref={containerRef}>
-      <div className="flex flex-1 items-center justify-center overflow-hidden">
+      {error && (
+        <div
+          role="alert"
+          className="absolute top-2 left-2 z-10 rounded bg-destructive p-3 text-sm text-destructive-foreground"
+        >
+          {error}
+        </div>
+      )}
+      <div
+        className={cn(
+          "flex flex-1 items-center justify-center overflow-hidden",
+          saving && "pointer-events-none"
+        )}
+      >
         <div
           className="relative"
           style={displaySize ? { width: displaySize.w, height: displaySize.h } : undefined}
@@ -351,6 +351,9 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
             alt="screenshot"
             className="invisible absolute"
             onLoad={onImgLoad}
+            onError={() =>
+              setError("Could not load the screenshot. Cancel to return to the report.")
+            }
           />
           {displaySize && (
             <>
@@ -373,7 +376,8 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
         </div>
       </div>
 
-      <div
+      <fieldset
+        disabled={saving}
         className="flex flex-col items-center gap-1 bg-background py-2"
         style={{ width: TOOLBAR_WIDTH }}
       >
@@ -427,11 +431,12 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
         <button
           type="button"
           title="Done"
+          disabled={!imgLoaded || saving}
           className="flex w-full flex-col items-center gap-0.5 rounded-md bg-green-600 py-1 text-white hover:bg-green-700 dark:bg-green-700 dark:hover:bg-green-600 transition-colors"
           onClick={handleDone}
         >
           <Check className="h-4 w-4" />
-          <span className="text-[9px] leading-none">Done</span>
+          <span className="text-[9px] leading-none">{saving ? "Saving…" : "Done"}</span>
         </button>
 
         {cancelPending ? (
@@ -459,7 +464,7 @@ export function AnnotationCanvas({ imageDataUrl, onDone, onCancel }: AnnotationC
             <X className="h-4 w-4" />
           </ToolBtn>
         )}
-      </div>
+      </fieldset>
     </div>
   );
 }

@@ -6,9 +6,16 @@ import type {
   DebuggerPerformanceEvent,
   DebuggerSSEEvent,
   DebuggerWebSocketEvent,
+  NetworkEdit,
+  RedactionOptions,
   ReportInput,
 } from "@browser-recorder/core";
-import { buildReportMd, buildTimeline, summarizePerformance } from "@browser-recorder/core";
+import {
+  buildReportMd,
+  buildTimeline,
+  projectReviewedEvents,
+  summarizePerformance,
+} from "@browser-recorder/core";
 import { Zip, ZipPassThrough } from "fflate";
 import { buildReplayHtml } from "./replay-html";
 import { loadReplayRuntimeSource } from "./replay-runtime";
@@ -96,6 +103,9 @@ export interface ExportInput {
   include?: ExportInclude;
   /** Count of fields the submitter redacted during review (for the report note). */
   redactedFieldCount?: number;
+  /** Review decisions apply to original events, including their performance URL aliases. */
+  networkEdits?: Record<number, NetworkEdit>;
+  redaction?: RedactionOptions;
 }
 
 function pad(n: number, len = 2): string {
@@ -172,15 +182,23 @@ export async function exportReportAsZip(input: ExportInput): Promise<string> {
     diagnostics,
     nestInFolder = true,
     zipTitleFilename = false,
-    redactedFieldCount = 0,
+    redactedFieldCount: previousRedactedFieldCount = 0,
   } = input;
 
   const include = { ...DEFAULT_INCLUDE, ...input.include };
+  const reviewed = projectReviewedEvents(
+    debuggerEvents.network as DebuggerNetworkEvent[],
+    (debuggerEvents.performance ?? []) as DebuggerPerformanceEvent[],
+    input.networkEdits,
+    input.redaction
+  );
+  const redactedFieldCount =
+    input.networkEdits === undefined ? previousRedactedFieldCount : reviewed.redactedCount;
 
   // Effective per-channel arrays: an unchecked channel contributes nothing to
   // any artifact (json file, report.md table, events.json timeline, viewer).
   const consoleEvents = (include.console ? debuggerEvents.console : []) as DebuggerConsoleEvent[];
-  const networkEvents = (include.network ? debuggerEvents.network : []) as DebuggerNetworkEvent[];
+  const networkEvents = include.network ? reviewed.network : [];
   const interactions = (
     include.interactions ? debuggerEvents.interactions : []
   ) as DebuggerActionEvent[];
@@ -188,9 +206,12 @@ export async function exportReportAsZip(input: ExportInput): Promise<string> {
     include.network ? (debuggerEvents.websocket ?? []) : []
   ) as DebuggerWebSocketEvent[];
   const sse = (include.network ? (debuggerEvents.sse ?? []) : []) as DebuggerSSEEvent[];
-  const performance = (
-    include.performance ? (debuggerEvents.performance ?? []) : []
-  ) as DebuggerPerformanceEvent[];
+  const performance = include.performance
+    ? reviewed.performance.filter((event) => include.network || event.metric !== "resource")
+    : [];
+  const allNetwork = [...networkEvents, ...websocket, ...sse].sort(
+    (a, b) => a.timestamp - b.timestamp
+  );
   const performanceSummary = performance.length > 0 ? summarizePerformance(performance) : null;
 
   const reportInput: ReportInput = {
@@ -360,8 +381,8 @@ export async function exportReportAsZip(input: ExportInput): Promise<string> {
       addText(zip, `${prefix}console.json`, JSON.stringify(consoleEvents, null, 2));
     }
 
-    if (networkEvents.length > 0) {
-      addText(zip, `${prefix}network.json`, JSON.stringify(networkEvents, null, 2));
+    if (allNetwork.length > 0) {
+      addText(zip, `${prefix}network.json`, JSON.stringify(allNetwork, null, 2));
     }
 
     if (interactions.length > 0) {

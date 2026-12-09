@@ -1,6 +1,6 @@
 # Privacy Policy — Browser Recorder
 
-_Last updated: 2026-10-03_
+_Last updated: 2026-12-09_
 
 Browser Recorder is a local-first browser extension for capturing debugging
 information. This policy covers the extension. The separate command-line tool
@@ -91,9 +91,27 @@ fields, remove an entire network entry, and exclude artifact categories before
 export. These controls are defense in depth, not a guarantee that an artifact is
 safe to share.
 
-The network sanitizer does not sanitize screenshots, video, DOM snapshots,
-console output, interaction metadata, performance data, diagnostics, or rrweb
-replay events. Session replay separately masks textual native input, textarea,
+Full replacement with `[REDACTED]` is the default text format. You can explicitly
+choose a visible suffix of 1–16 Unicode characters or a keyed HMAC-SHA-256 digest
+for future capture and additional selected export redactions. Suffix mode reveals
+part of longer values; values no longer than the suffix stay fully redacted.
+Digests permit correlation within a capture and are pseudonyms, not encryption.
+Separate captures use fresh private keys, which are not included in report
+artifacts. Changing a format cannot recover text that was already discarded.
+
+Resource-timing URLs use the same capture URL protection. Removing a request
+also removes matching resource-timing entries before exported summaries and
+timelines are generated; this does not remove independently captured page
+content, user notes, screenshots, DOM, or replay that happen to contain it.
+
+The Console and Interactions capture switches currently do not prevent their
+collection or local storage. Do not rely on those switches to avoid capturing
+sensitive data. Export inclusion controls can omit the channel data, but notes
+and independently captured artifacts must still be reviewed separately.
+
+The network sanitizer does not generally sanitize screenshots, video, DOM
+snapshots, console output, interaction metadata, other performance fields,
+diagnostics, or rrweb replay events. Session replay separately masks textual native input, textarea,
 and select values, plus text in elements marked `contenteditable` unless marked
 `contenteditable="false"`, before events leave the page. Masking is best effort:
 checkbox/radio values, select option labels, ordinary page text and attributes,
@@ -118,6 +136,10 @@ sending it.
 - Session events, screenshots, DOM snapshots, experimental replay events, and
   video are stored in the browser's Origin Private File System (OPFS).
   Standalone screenshots and DOM snapshots also use OPFS while awaiting review.
+  Standalone review metadata and annotation layers use local extension storage;
+  their source and edited PNGs remain in OPFS so refreshing review does not
+  consume the artifact. Successful export or explicit deletion removes that
+  report's retained files; closing a standalone tab alone is not an erasure action.
 - Per-session capture diagnostics use session storage. A bounded recent internal
   error log uses local extension storage so it can survive service-worker
   restarts.
@@ -139,6 +161,12 @@ complete automatic erasure.
 An exported ZIP or separately downloaded video, screenshot, or DOM snapshot
 persists independently until you delete it using your operating system. Browser
 storage controls and uninstall behavior are managed by the browser.
+
+**Copy image** writes a single standalone screenshot's final PNG, including saved
+annotations/redactions, to the system clipboard only when requested. It does not
+upload the image or read the existing clipboard. The operating system, clipboard
+history/synchronisation services, and applications into which you paste may keep
+their own copies outside Browser Recorder's control.
 
 ## Network behavior
 

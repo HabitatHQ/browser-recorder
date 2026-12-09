@@ -1,4 +1,5 @@
 import { type NetworkField, redactMatches, scanText } from "./redact.js";
+import { type SecretFormatter, createSecretFormatter, redactUrl } from "./redaction-options.js";
 import type { DebuggerNetworkEvent } from "./types.js";
 
 export interface NetworkEdit {
@@ -15,9 +16,14 @@ export interface NetworkEditResult {
   redactedCount: number;
 }
 
-function redactField(ev: DebuggerNetworkEvent, field: NetworkField): boolean {
+function redactField(
+  ev: DebuggerNetworkEvent,
+  field: NetworkField,
+  format: SecretFormatter
+): boolean {
   if (field.area === "url") {
-    const next = redactMatches(ev.url, scanText(ev.url));
+    const url = redactUrl(ev.url, format);
+    const next = redactMatches(url, scanText(url), undefined, format);
     if (next === ev.url) return false;
     ev.url = next;
     return true;
@@ -25,7 +31,7 @@ function redactField(ev: DebuggerNetworkEvent, field: NetworkField): boolean {
   if (field.area === "requestBody" || field.area === "responseBody") {
     const current = ev[field.area];
     if (!current) return false;
-    const next = redactMatches(current, scanText(current));
+    const next = redactMatches(current, scanText(current), undefined, format);
     if (next === current) return false;
     ev[field.area] = next;
     return true;
@@ -34,7 +40,7 @@ function redactField(ev: DebuggerNetworkEvent, field: NetworkField): boolean {
   if (!bag || !field.name) return false;
   const current = bag[field.name];
   if (current === undefined) return false;
-  const next = redactMatches(current, scanText(current));
+  const next = redactMatches(current, scanText(current), undefined, format);
   if (next === current) return false;
   bag[field.name] = next;
   return true;
@@ -47,7 +53,9 @@ function redactField(ev: DebuggerNetworkEvent, field: NetworkField): boolean {
  */
 export function applyNetworkEdits(
   events: DebuggerNetworkEvent[],
-  edits: Record<number, NetworkEdit>
+  edits: Record<number, NetworkEdit>,
+  options?: unknown,
+  formatter: SecretFormatter = createSecretFormatter(options)
 ): NetworkEditResult {
   let droppedCount = 0;
   let redactedCount = 0;
@@ -70,7 +78,7 @@ export function applyNetworkEdits(
         responseHeaders: ev.responseHeaders ? { ...ev.responseHeaders } : undefined,
       };
       for (const field of edit.redactFields) {
-        if (redactField(clone, field)) redactedCount++;
+        if (redactField(clone, field, formatter)) redactedCount++;
       }
       network.push(clone);
       return;

@@ -38,6 +38,7 @@ import {
   tabsToRecords,
 } from "@/lib/ring/persist";
 import { type RingEligibility, evaluateRingScope, hostFromUrl } from "@/lib/ring/scope";
+import { createStandaloneReport, withStandaloneReportFiles } from "@/lib/standalone-report";
 import {
   OPFS_PREFIX,
   addRingPin,
@@ -1085,7 +1086,9 @@ async function handleMessage(message: BgMessage) {
             // Standalone screenshot — write to OPFS with a slug-based name, store
             // the filename (not the data URL) in session storage to stay well under
             // the 10 MB chrome.storage.session quota.
-            const slug = slugify(`screenshot-${toFilenameTimestamp(new Date())}`);
+            const slug = slugify(
+              `screenshot-${toFilenameTimestamp(new Date())}-${crypto.randomUUID().slice(0, 8)}`
+            );
             const ssFilename = standaloneScreenshotOpfsFilename(slug);
             const base64 = dataUrl.split(",")[1] ?? "";
             await writeToOpfs(
@@ -1093,8 +1096,9 @@ async function handleMessage(message: BgMessage) {
               Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
             );
             await appendStandaloneScreenshotFilename(ssFilename);
+            const reportId = await createStandaloneReport("screenshot", ssFilename);
             await chrome.tabs.create({
-              url: chrome.runtime.getURL("/recorder.html?mode=screenshot"),
+              url: chrome.runtime.getURL(`/recorder.html?mode=screenshot&reportId=${reportId}`),
               openerTabId: tabId,
             });
           }
@@ -1129,8 +1133,9 @@ async function handleMessage(message: BgMessage) {
       const filename = standaloneDomSnapshotOpfsFilename(slug);
       await writeToOpfs(filename, new TextEncoder().encode(html));
       await appendStandaloneDomSnapshotFilename(filename);
+      const reportId = await createStandaloneReport("snapshot", filename);
       await chrome.tabs.create({
-        url: chrome.runtime.getURL("/recorder.html?mode=snapshot"),
+        url: chrome.runtime.getURL(`/recorder.html?mode=snapshot&reportId=${reportId}`),
         openerTabId: tabId,
       });
       return ok(undefined);
@@ -1433,33 +1438,36 @@ async function handleOffscreenMessage(msg: OffscreenMsg): Promise<void> {
 
 async function sweepOrphanedOpfsFiles(): Promise<void> {
   try {
-    const sess = bgSession;
-    const standaloneScreenshots = await getStandaloneScreenshotFilenames();
-    const standaloneDomSnapshots = await getStandaloneDomSnapshotFilenames();
-    const activeFiles = new Set<string>([
-      ...standaloneScreenshots,
-      ...standaloneDomSnapshots,
-      ...(sess?.screenshotFilenames ?? []),
-      ...(sess?.videoOpfsFilename ? [sess.videoOpfsFilename] : []),
-      ...(sess?.replayOpfsFilename ? [sess.replayOpfsFilename] : []),
-      ...(sess?.eventsOpfsFilename ? [sess.eventsOpfsFilename] : []),
-      ...(sess ? sess.domSnapshotKeys.map((k) => domSnapshotOpfsFilename(sess.id, k)) : []),
-      // Keep the ring buffer file while the feature is on (disabling deletes it).
-      ...(ringEnabled ? [ringBufferOpfsFilename()] : []),
-    ]);
+    await withStandaloneReportFiles(async (standaloneReportFiles) => {
+      const sess = bgSession;
+      const standaloneScreenshots = await getStandaloneScreenshotFilenames();
+      const standaloneDomSnapshots = await getStandaloneDomSnapshotFilenames();
+      const activeFiles = new Set<string>([
+        ...standaloneScreenshots,
+        ...standaloneDomSnapshots,
+        ...standaloneReportFiles,
+        ...(sess?.screenshotFilenames ?? []),
+        ...(sess?.videoOpfsFilename ? [sess.videoOpfsFilename] : []),
+        ...(sess?.replayOpfsFilename ? [sess.replayOpfsFilename] : []),
+        ...(sess?.eventsOpfsFilename ? [sess.eventsOpfsFilename] : []),
+        ...(sess ? sess.domSnapshotKeys.map((k) => domSnapshotOpfsFilename(sess.id, k)) : []),
+        // Keep the ring buffer file while the feature is on (disabling deletes it).
+        ...(ringEnabled ? [ringBufferOpfsFilename()] : []),
+      ]);
 
-    const dir = await navigator.storage.getDirectory();
-    const toDelete: string[] = [];
-    for await (const [name] of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
-      if (name.startsWith(OPFS_PREFIX) && !activeFiles.has(name)) {
-        toDelete.push(name);
+      const dir = await navigator.storage.getDirectory();
+      const toDelete: string[] = [];
+      for await (const [name] of dir as unknown as AsyncIterable<[string, FileSystemHandle]>) {
+        if (name.startsWith(OPFS_PREFIX) && !activeFiles.has(name)) {
+          toDelete.push(name);
+        }
       }
-    }
-    for (const name of toDelete) {
-      await dir.removeEntry(name).catch(() => {});
-    }
-  } catch {
-    // OPFS not available
+      for (const name of toDelete) {
+        await dir.removeEntry(name).catch(() => {});
+      }
+    });
+  } catch (error) {
+    reportNonFatalError("Could not safely clean orphaned recording files", error);
   }
 }
 

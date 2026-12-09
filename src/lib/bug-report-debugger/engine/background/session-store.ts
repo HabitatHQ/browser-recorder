@@ -11,7 +11,15 @@ import type {
   StoredDebuggerSession,
 } from "@/capture-core/debugger/types";
 import { reportNonFatalError } from "@/shared/lib/errors";
-import { createSessionId, injectDebuggerScriptIntoTab, isInjectablePageUrl } from "./injection";
+import { createRedactionKey, normalizeRedactionOptions } from "@browser-recorder/core";
+import {
+  type BridgeCaptureConfig,
+  createSessionId,
+  injectDebuggerScriptIntoTab,
+  isInjectablePageUrl,
+} from "./injection";
+
+const PRIVATE_CONFIG_STORAGE_KEY = `${DEBUGGER_SESSIONS_STORAGE_KEY}:private-capture-config`;
 
 interface StartSessionPayload {
   captureTabId: number;
@@ -21,7 +29,10 @@ interface StartSessionPayload {
 
 export interface DebuggerSessionStore {
   injectDebuggerScriptForTab(tabId: number): Promise<void>;
-  startSession(payload: StartSessionPayload): Promise<{ sessionId: string; startedAt: number }>;
+  startSession(
+    payload: StartSessionPayload,
+    config?: BridgeCaptureConfig
+  ): Promise<{ sessionId: string; startedAt: number }>;
   appendPageEvents(tabId: number, rawEvents: unknown[]): Promise<void>;
   getSessionSnapshot(sessionId: string): Promise<DebuggerSessionSnapshot | null>;
   markSessionRecordingStarted(payload: {
@@ -37,6 +48,11 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
   const sessionsById = new Map<string, StoredDebuggerSession>();
   const tabToSession = new Map<number, string>();
   const recentEventsByTab = new Map<number, DebuggerEvent[]>();
+  const privateConfigs = new Map<string, BridgeCaptureConfig>();
+  const persistedState = () => ({
+    [DEBUGGER_SESSIONS_STORAGE_KEY]: Array.from(sessionsById.values()),
+    [PRIVATE_CONFIG_STORAGE_KEY]: Object.fromEntries(privateConfigs),
+  });
 
   let isLoaded = false;
   let loadPromise: Promise<void> | null = null;
@@ -47,7 +63,7 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
     persistTimer = setTimeout(() => {
       persistTimer = null;
       chrome.storage.local
-        .set({ [DEBUGGER_SESSIONS_STORAGE_KEY]: Array.from(sessionsById.values()) })
+        .set(persistedState())
         .catch((err: unknown) => reportNonFatalError("Failed to persist debugger state", err));
     }, 250);
   };
@@ -59,15 +75,33 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
       return;
     }
     loadPromise = chrome.storage.local
-      .get([DEBUGGER_SESSIONS_STORAGE_KEY])
+      .get([DEBUGGER_SESSIONS_STORAGE_KEY, PRIVATE_CONFIG_STORAGE_KEY])
       .then((result) => {
         const stored = result[DEBUGGER_SESSIONS_STORAGE_KEY];
         if (!Array.isArray(stored)) return;
+        const configs = result[PRIVATE_CONFIG_STORAGE_KEY] as
+          | Record<string, BridgeCaptureConfig>
+          | undefined;
         for (const candidate of stored) {
           const session = normalizeStoredSession(candidate);
           if (!session) continue;
           sessionsById.set(session.sessionId, session);
           tabToSession.set(session.captureTabId, session.sessionId);
+          const config = configs?.[session.sessionId];
+          const key = config?.network?.redactionKey;
+          privateConfigs.set(session.sessionId, {
+            ...config,
+            network: {
+              ...config?.network,
+              redaction: normalizeRedactionOptions(config?.network?.redaction),
+              redactionKey:
+                Array.isArray(key) &&
+                key.length === 32 &&
+                key.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)
+                  ? key
+                  : createRedactionKey(),
+            },
+          });
         }
       })
       .catch((err: unknown) => reportNonFatalError("Failed to load debugger state", err))
@@ -82,6 +116,7 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
     const session = sessionsById.get(sessionId);
     if (!session) return;
     sessionsById.delete(sessionId);
+    privateConfigs.delete(sessionId);
     if (tabToSession.get(session.captureTabId) === sessionId) {
       tabToSession.delete(session.captureTabId);
     }
@@ -119,10 +154,13 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
     async injectDebuggerScriptForTab(tabId) {
       await ensureLoaded();
       if (!tabToSession.has(tabId)) return;
-      await injectDebuggerScriptIntoTab(tabId);
+      await injectDebuggerScriptIntoTab(
+        tabId,
+        privateConfigs.get(tabToSession.get(tabId) as string)
+      );
     },
 
-    async startSession(payload) {
+    async startSession(payload, config) {
       await ensureLoaded();
       const startedAt = Date.now();
       const sessionId = createSessionId();
@@ -138,11 +176,23 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
         recordingStartedAt: payload.captureType === "screenshot" ? startedAt : null,
         events: lookbackMs > 0 ? consumeInstantReplay(payload.captureTabId, lookbackMs) : [],
       };
+      const previous = tabToSession.get(payload.captureTabId);
+      if (previous) privateConfigs.delete(previous);
+      privateConfigs.set(sessionId, {
+        ...config,
+        network: {
+          ...config?.network,
+          redaction: normalizeRedactionOptions(config?.network?.redaction),
+          redactionKey: createRedactionKey(),
+        },
+      });
       sessionsById.set(sessionId, session);
       tabToSession.set(payload.captureTabId, sessionId);
       schedulePersist();
       try {
-        await injectDebuggerScriptIntoTab(payload.captureTabId);
+        // Persist before injection, not on a timer: MV3 workers can suspend.
+        await chrome.storage.local.set(persistedState());
+        await injectDebuggerScriptIntoTab(payload.captureTabId, privateConfigs.get(sessionId));
       } catch (error) {
         removeSession(sessionId);
         schedulePersist();
@@ -197,7 +247,10 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
       await ensureLoaded();
       if (!url || !isInjectablePageUrl(url)) return;
       if (!tabToSession.has(tabId)) return;
-      await injectDebuggerScriptIntoTab(tabId);
+      await injectDebuggerScriptIntoTab(
+        tabId,
+        privateConfigs.get(tabToSession.get(tabId) as string)
+      );
     },
 
     async discardSessionByTabId(tabId) {

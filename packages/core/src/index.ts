@@ -38,3 +38,14 @@ export { buildReproSteps } from "./repro.js";
 export { toCurl } from "./curl.js";
 export type { ReplayRequestInput, ReplayResult } from "./request-replay.js";
 export { seedReplayInput, headersToText, parseHeadersText } from "./request-replay.js";
+export type { RedactionOptions, SecretFormatter } from "./redaction-options.js";
+export {
+  DEFAULT_REDACTION_OPTIONS,
+  normalizeRedactionOptions,
+  createRedactionKey,
+  createSecretFormatter,
+  redactUrl,
+  canonicalSensitiveUrl,
+  isSensitiveName,
+} from "./redaction-options.js";
+export { projectReviewedEvents } from "./review-projection.js";

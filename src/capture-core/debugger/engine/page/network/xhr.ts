@@ -51,7 +51,7 @@ export const installXhrCapture = (input: NetworkCaptureInput): void => {
         if (xhr.responseType === "" || xhr.responseType === "text") {
           responseBody = xhr.responseText || "";
         } else if (xhr.responseType === "json") {
-          responseBody = stringifyValue(xhr.response);
+          responseBody = JSON.stringify(xhr.response);
         }
       } catch (error) {
         reporter.reportNonFatalError(

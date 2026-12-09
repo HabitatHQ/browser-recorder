@@ -1,3 +1,10 @@
+import type { NetworkCapturePolicyInput } from "@/capture-core/debugger/engine/page/network/policy";
+
+export interface BridgeCaptureConfig {
+  fullSelectorPath?: boolean;
+  performance?: boolean;
+  network?: NetworkCapturePolicyInput;
+}
 import { captureTargetError } from "@/lib/capture-target";
 import { reportNonFatalError } from "@/shared/lib/errors";
 
@@ -35,11 +42,24 @@ export function createSessionId(): string {
     : `dbg_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
-export async function injectDebuggerScriptIntoTab(tabId: number): Promise<void> {
+export async function injectDebuggerScriptIntoTab(
+  tabId: number,
+  config: BridgeCaptureConfig = {}
+): Promise<void> {
   if (!chrome.scripting?.executeScript)
     throw new Error("Page capture is unavailable in this browser.");
   try {
     await executeDebuggerScript({ target: { tabId }, files: [CONTENT_BRIDGE_FILE] });
+    await executeDebuggerScript({
+      target: { tabId },
+      world: "MAIN",
+      func: (cfg: BridgeCaptureConfig) => {
+        (
+          window as Window & { __recorderCaptureConfig?: BridgeCaptureConfig }
+        ).__recorderCaptureConfig = cfg;
+      },
+      args: [config],
+    });
     await executeDebuggerScript({
       target: { tabId },
       world: "MAIN",

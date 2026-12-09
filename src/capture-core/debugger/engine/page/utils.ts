@@ -1,32 +1,24 @@
+import {
+  type SecretFormatter,
+  createSecretFormatter,
+  isSensitiveName,
+  redactMatches,
+  redactUrl,
+  scanText,
+} from "@browser-recorder/core";
+export { isSensitiveName } from "@browser-recorder/core";
 import { MAX_BODY_LENGTH, MAX_TEXT_LENGTH } from "./constants";
 import type { Reporter } from "./types";
 
-const REDACTED_VALUE = "[REDACTED]";
-const SENSITIVE_NAME_PATTERNS = [
-  "authorization",
-  "cookie",
-  "set-cookie",
-  "token",
-  "secret",
-  "password",
-  "passwd",
-  "pwd",
-  "session",
-  "api-key",
-  "apikey",
-  "x-api-key",
-  "refresh-token",
-  "refresh_token",
-  "access-token",
-  "access_token",
-  "id-token",
-  "id_token",
-  "client-secret",
-  "client_secret",
-] as const;
+let formatSecret: SecretFormatter = createSecretFormatter();
 
-const REDACTABLE_FIELD_PATTERN =
-  /((?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|pwd|authorization|cookie|session[_-]?id)\s*[:=]\s*)([^&\s",;]+)/gi;
+/** Only the page runtime owns this context; no event contains its private key. */
+export function configureCaptureRedaction(options?: unknown, privateKey?: readonly number[]): void {
+  formatSecret = createSecretFormatter(options, privateKey);
+}
+
+const redactText = (text: string): string =>
+  redactMatches(text, scanText(text), undefined, formatSecret);
 
 export const truncate = (value: string, maxLength = MAX_TEXT_LENGTH): string => {
   if (value.length <= maxLength) {
@@ -34,17 +26,6 @@ export const truncate = (value: string, maxLength = MAX_TEXT_LENGTH): string => 
   }
 
   return `${value.slice(0, maxLength)}...`;
-};
-
-export const isSensitiveName = (value: string): boolean => {
-  const normalizedValue = value.trim().toLowerCase();
-  if (!normalizedValue) {
-    return false;
-  }
-
-  return SENSITIVE_NAME_PATTERNS.some((pattern) => {
-    return normalizedValue.includes(pattern);
-  });
 };
 
 export const shouldHideHeader = (headerName: string): boolean => {
@@ -98,22 +79,8 @@ export const toAbsoluteUrl = (value: string, reporter: Reporter): string | null 
   }
 };
 
-export const redactSensitiveQueryParams = (absoluteUrl: string): string => {
-  try {
-    const parsedUrl = new URL(absoluteUrl);
-    for (const [key] of parsedUrl.searchParams.entries()) {
-      if (!isSensitiveName(key)) {
-        continue;
-      }
-
-      parsedUrl.searchParams.set(key, REDACTED_VALUE);
-    }
-
-    return parsedUrl.toString();
-  } catch {
-    return absoluteUrl;
-  }
-};
+export const redactSensitiveQueryParams = (absoluteUrl: string): string =>
+  redactUrl(absoluteUrl, formatSecret);
 
 const sanitizeStructuredValue = (value: unknown, depth = 0): unknown => {
   if (depth >= 6) {
@@ -128,7 +95,10 @@ const sanitizeStructuredValue = (value: unknown, depth = 0): unknown => {
     const result: Record<string, unknown> = {};
     for (const [key, nestedValue] of Object.entries(value)) {
       if (isSensitiveName(key)) {
-        result[key] = REDACTED_VALUE;
+        result[key] =
+          typeof nestedValue === "string"
+            ? formatSecret(nestedValue)
+            : formatSecret(JSON.stringify(nestedValue));
         continue;
       }
 
@@ -139,23 +109,18 @@ const sanitizeStructuredValue = (value: unknown, depth = 0): unknown => {
   }
 
   if (typeof value === "string") {
-    return value.replace(REDACTABLE_FIELD_PATTERN, `$1${REDACTED_VALUE}`);
+    return redactText(value);
   }
 
   return value;
 };
 
 const sanitizeUrlEncodedBody = (body: string): string => {
-  const params = new URLSearchParams(body);
-  for (const [key] of params.entries()) {
-    if (!isSensitiveName(key)) {
-      continue;
-    }
-
-    params.set(key, REDACTED_VALUE);
+  const result = new URLSearchParams();
+  for (const [key, value] of new URLSearchParams(body)) {
+    result.append(key, isSensitiveName(key) ? formatSecret(value) : redactText(value));
   }
-
-  return params.toString();
+  return result.toString();
 };
 
 export const sanitizeCapturedBody = (
@@ -166,21 +131,17 @@ export const sanitizeCapturedBody = (
     return body;
   }
 
+  // Bound parsing work and fail closed rather than parse a truncated credential.
+  if (body.length > 1_000_000) return undefined;
   const normalizedContentType = contentType.toLowerCase();
-  if (normalizedContentType.includes("application/json")) {
+  if (normalizedContentType.includes("json") || /^\s*[\[{]/.test(body)) {
     try {
       const parsed = JSON.parse(body) as unknown;
       return truncate(JSON.stringify(sanitizeStructuredValue(parsed)), MAX_BODY_LENGTH);
     } catch {
-      // Partial JSON cannot be parsed reliably, including escaped key names. Do
-      // not retain an oversized partial payload whose redaction cannot be proved.
-      if (body.length >= MAX_BODY_LENGTH) {
-        return undefined;
-      }
-      return truncate(
-        body.replace(REDACTABLE_FIELD_PATTERN, `$1${REDACTED_VALUE}`),
-        MAX_BODY_LENGTH
-      );
+      // Invalid/partial JSON (including escaped property names) cannot be safely
+      // classified by regex. Omit it rather than exporting uncertain plaintext.
+      return undefined;
     }
   }
 
@@ -188,7 +149,7 @@ export const sanitizeCapturedBody = (
     return truncate(sanitizeUrlEncodedBody(body), MAX_BODY_LENGTH);
   }
 
-  return truncate(body.replace(REDACTABLE_FIELD_PATTERN, `$1${REDACTED_VALUE}`), MAX_BODY_LENGTH);
+  return truncate(redactText(body), MAX_BODY_LENGTH);
 };
 
 export function createNonFatalReporter(): Reporter {

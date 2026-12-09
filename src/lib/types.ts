@@ -1,4 +1,8 @@
-import type { ReplayRequestInput } from "@browser-recorder/core";
+import {
+  DEFAULT_REDACTION_OPTIONS,
+  type RedactionOptions,
+  type ReplayRequestInput,
+} from "@browser-recorder/core";
 import { DEFAULT_RING_SCOPE, type RingScopeConfig, type RingScopeReason } from "./ring/scope";
 
 export type { RingScopeConfig, RingScopeMode, RingScopeReason } from "./ring/scope";
@@ -40,6 +44,7 @@ export interface NetworkFilterConfig {
   captureRequestBodies: boolean;
   captureXhrFetchResponseBodies: boolean;
   customRedactedHeaders: string[];
+  redaction: RedactionOptions;
 }
 
 export type VideoResolution = "720p" | "1080p" | "native";
@@ -74,6 +79,7 @@ export const DEFAULT_NETWORK_FILTER: NetworkFilterConfig = {
   captureRequestBodies: true,
   captureXhrFetchResponseBodies: true,
   customRedactedHeaders: [],
+  redaction: DEFAULT_REDACTION_OPTIONS,
 };
 
 export const DEFAULT_VIDEO_CONFIG: VideoConfig = {
@@ -83,9 +89,19 @@ export const DEFAULT_VIDEO_CONFIG: VideoConfig = {
   format: "auto",
 };
 
+export interface AnnotationPoint {
+  x: number;
+  y: number;
+}
+
+export type AnnotationLayer =
+  | { kind: "arrow" | "rect"; start: AnnotationPoint; end: AnnotationPoint; color: string }
+  | { kind: "blur"; start: AnnotationPoint; end: AnnotationPoint };
+
 export interface ScreenshotEntry {
   dataUrl: string;
   annotatedBlob: Blob | null;
+  layers: AnnotationLayer[];
 }
 
 export interface Session {

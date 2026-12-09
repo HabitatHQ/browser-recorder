@@ -43,7 +43,14 @@ export function normalizeDebuggerEvent(value: unknown): DebuggerEvent | null {
   if (!isRecord(value)) return null;
 
   const kind = value.kind;
-  if (kind !== "action" && kind !== "console" && kind !== "network") {
+  if (
+    kind !== "action" &&
+    kind !== "console" &&
+    kind !== "network" &&
+    kind !== "websocket" &&
+    kind !== "sse" &&
+    kind !== "performance"
+  ) {
     return null;
   }
 
@@ -84,6 +91,75 @@ export function normalizeDebuggerEvent(value: unknown): DebuggerEvent | null {
       level,
       message,
       metadata: sanitizeRecord(value.metadata),
+    };
+  }
+
+  if (kind === "performance") {
+    const metric = value.metric;
+    const unit = value.unit;
+    const name = asOptionalString(value.name, MAX_URL_LENGTH);
+    if (!name || typeof value.value !== "number" || !Number.isFinite(value.value)) return null;
+    if (
+      metric !== "web-vital" &&
+      metric !== "long-task" &&
+      metric !== "resource" &&
+      metric !== "navigation" &&
+      metric !== "measure" &&
+      metric !== "memory" &&
+      metric !== "frame"
+    )
+      return null;
+    if (unit !== "ms" && unit !== "score" && unit !== "bytes" && unit !== "fps" && unit !== "count")
+      return null;
+    return {
+      kind,
+      timestamp,
+      metric,
+      name,
+      value: value.value,
+      unit,
+      rating:
+        value.rating === "good" || value.rating === "needs-improvement" || value.rating === "poor"
+          ? value.rating
+          : undefined,
+      metadata: sanitizeRecord(value.metadata),
+    };
+  }
+
+  if (kind === "websocket" || kind === "sse") {
+    const url = asOptionalString(value.url, MAX_URL_LENGTH);
+    const event = value.event;
+    if (!url) return null;
+    const data =
+      typeof value.data === "string" ? value.data.slice(0, MAX_NETWORK_BODY_LENGTH) : undefined;
+    if (kind === "websocket") {
+      if (
+        event !== "open" &&
+        event !== "close" &&
+        event !== "error" &&
+        event !== "send" &&
+        event !== "message"
+      )
+        return null;
+      return {
+        kind,
+        timestamp,
+        url,
+        event,
+        data,
+        code: asOptionalNumber(value.code),
+        reason: asOptionalString(value.reason),
+      };
+    }
+    if (event !== "open" && event !== "error" && event !== "message") return null;
+    return {
+      kind,
+      timestamp,
+      url,
+      event,
+      data,
+      eventType: asOptionalString(value.eventType),
+      lastEventId: asOptionalString(value.lastEventId),
     };
   }
 

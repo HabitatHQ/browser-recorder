@@ -19,8 +19,16 @@ import { MicButton } from "@/components/voice-input";
 import type { Diagnostics } from "@/lib/diagnostics";
 import { type ExportInclude, computeExportBaseName, exportReportAsZip } from "@/lib/export";
 import { sendToBackground } from "@/lib/messaging";
+import { copyScreenshot, screenshotPng } from "@/lib/screenshot";
+import {
+  deleteStandaloneReport,
+  loadStandaloneReport,
+  readStandaloneReportFile,
+  saveStandaloneScreenshot,
+} from "@/lib/standalone-report";
 import { domSnapshotOpfsFilename } from "@/lib/storage";
 import {
+  type AnnotationLayer,
   type CaptureConfig,
   DEFAULT_CAPTURE_CONFIG,
   type NetworkFilterConfig,
@@ -33,9 +41,11 @@ import {
 import { cn } from "@/lib/utils";
 import {
   type DebuggerNetworkEvent as CoreNetworkEvent,
+  DEFAULT_REDACTION_OPTIONS,
   type NetworkEdit,
-  applyNetworkEdits,
+  type RedactionOptions,
   buildReproSteps,
+  normalizeRedactionOptions,
 } from "@browser-recorder/core";
 import {
   AlertTriangle,
@@ -45,6 +55,7 @@ import {
   ChevronDown,
   ChevronRight,
   Code,
+  Copy,
   Download,
   FileCode,
   FolderOpen,
@@ -87,19 +98,12 @@ interface DebuggerEvents {
 }
 
 async function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result as string);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-function dataUrlToBlob(dataUrl: string): Blob {
-  const [meta, b64] = dataUrl.split(",");
-  const mime = meta.match(/:(.*?);/)?.[1] ?? "image/png";
-  const bytes = Uint8Array.from(atob(b64 ?? ""), (c) => c.charCodeAt(0));
-  return new Blob([bytes], { type: mime });
+  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result as string);
+  reader.onerror = () => reject(reader.error ?? new Error("Could not read screenshot"));
+  reader.readAsDataURL(new Blob([file], { type: "image/png" }));
+  return promise;
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -167,6 +171,33 @@ function SummaryRow({
   );
 }
 
+function ScreenshotPreview({ entry, index }: { entry: ScreenshotEntry; index: number }) {
+  const [preview, setPreview] = useState<{ blob: Blob; url: string } | null>(null);
+  useEffect(() => {
+    if (!entry.annotatedBlob) {
+      setPreview(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(screenshotPng(entry));
+    setPreview({ blob: entry.annotatedBlob, url: objectUrl });
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [entry]);
+  // Never flash the unredacted source while a committed render's URL is being created.
+  return (
+    <img
+      src={
+        entry.annotatedBlob
+          ? preview?.blob === entry.annotatedBlob
+            ? preview.url
+            : undefined
+          : entry.dataUrl
+      }
+      alt={`Screenshot ${index + 1}`}
+      className="h-10 w-auto shrink-0 rounded border border-border object-contain"
+    />
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<AppState>("loading");
   const [session, setSession] = useState<Session | null>(null);
@@ -202,12 +233,17 @@ export default function App() {
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
   const [exportFilename, setExportFilename] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [standaloneUnavailable, setStandaloneUnavailable] = useState(false);
+  const [deletingArtifact, setDeletingArtifact] = useState(false);
   const [videoDownloading, setVideoDownloading] = useState(false);
   const [autoClose, setAutoClose] = useState(true);
   const [closeCountdown, setCloseCountdown] = useState(AUTO_CLOSE_SECONDS);
   // Per-request review decisions (redact fields / drop) and per-artifact include
   // toggles, both applied at export time.
   const [networkEdits, setNetworkEdits] = useState<Record<number, NetworkEdit>>({});
+  const [redaction, setRedaction] = useState<RedactionOptions>(DEFAULT_REDACTION_OPTIONS);
   const [include, setInclude] = useState<ExportInclude>({
     console: true,
     network: true,
@@ -221,12 +257,14 @@ export default function App() {
   const [videoBytes, setVideoBytes] = useState(0);
 
   const modeRef = useRef<string | null>(null);
+  const reportIdRef = useRef<string | null>(null);
   const notesPrefilled = useRef(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const mode = params.get("mode");
     modeRef.current = mode;
+    reportIdRef.current = params.get("reportId");
 
     // Pre-fill Notes with a "steps to reproduce" draft from the interaction log
     // so the submitter edits instead of facing a blank box. Never overwrites typing.
@@ -250,6 +288,41 @@ export default function App() {
 
     async function load() {
       try {
+        if (mode === "screenshot" || mode === "snapshot") {
+          const reportId = reportIdRef.current;
+          if (!reportId)
+            throw new Error("This standalone report has no report ID. Capture the artifact again.");
+          const report = await loadStandaloneReport(reportId);
+          if (report.kind !== mode)
+            throw new Error("Standalone report type does not match this page");
+          const source = await readStandaloneReportFile(report.filename);
+          if (report.kind === "screenshot") {
+            const annotatedBlob = report.annotatedFilename
+              ? new Blob([await readStandaloneReportFile(report.annotatedFilename)], {
+                  type: "image/png",
+                })
+              : null;
+            setScreenshots([
+              {
+                dataUrl: await fileToDataUrl(source),
+                annotatedBlob,
+                layers: report.layers,
+              },
+            ]);
+            setCounts((c) => ({ ...c, screenshots: 1 }));
+            if (!annotatedBlob) {
+              setAnnotatingIndex(0);
+              setState("annotating");
+            } else {
+              setState("form");
+            }
+          } else {
+            setDomSnapshots({ "1": await source.text() });
+            setCounts((c) => ({ ...c, domSnapshots: 1 }));
+            setState("form");
+          }
+          return;
+        }
         const [sess, cnts] = await Promise.all([
           sendToBackground<Session | null>({ type: "get-session" }),
           sendToBackground<SessionCounts>({ type: "get-counts" }),
@@ -263,63 +336,6 @@ export default function App() {
 
         if (sess?.tabTitle) {
           setFormValues((v) => ({ ...v, title: sess.tabTitle ?? v.title }));
-        }
-
-        if (mode === "screenshot") {
-          const ssResult = (await chrome.storage.session.get("screenshotFilenames")) as {
-            screenshotFilenames?: string[];
-          };
-          const filenames = ssResult.screenshotFilenames ?? [];
-          const opfsDir = await navigator.storage.getDirectory();
-          const entries = await Promise.all(
-            filenames.map(async (fn): Promise<ScreenshotEntry | null> => {
-              try {
-                const handle = await opfsDir.getFileHandle(fn);
-                const file = await handle.getFile();
-                const dataUrl = await fileToDataUrl(file);
-                await opfsDir.removeEntry(fn).catch(() => {});
-                return { dataUrl, annotatedBlob: null };
-              } catch {
-                return null;
-              }
-            })
-          );
-          await chrome.storage.session.remove("screenshotFilenames");
-          const loaded = entries.filter((e): e is ScreenshotEntry => e !== null);
-          setScreenshots(loaded);
-          if (loaded.length > 0) {
-            setAnnotatingIndex(loaded.length - 1);
-            setState("annotating");
-          } else {
-            setState("form");
-          }
-          return;
-        }
-
-        if (mode === "snapshot") {
-          const snapResult = (await chrome.storage.session.get("domSnapshotFilenames")) as {
-            domSnapshotFilenames?: string[];
-          };
-          const filenames = snapResult.domSnapshotFilenames ?? [];
-          const opfsDir = await navigator.storage.getDirectory();
-          const snaps: Record<string, string> = {};
-          let i = 1;
-          for (const fn of filenames) {
-            try {
-              const handle = await opfsDir.getFileHandle(fn);
-              const file = await handle.getFile();
-              snaps[String(i)] = await file.text();
-              await opfsDir.removeEntry(fn).catch(() => {});
-              i++;
-            } catch {
-              // Skip unavailable snapshots
-            }
-          }
-          await chrome.storage.session.remove("domSnapshotFilenames");
-          setDomSnapshots(snaps);
-          setCounts((c) => ({ ...c, domSnapshots: Object.keys(snaps).length }));
-          setState("form");
-          return;
         }
 
         if (mode === "ring") {
@@ -384,7 +400,7 @@ export default function App() {
                   const handle = await dir.getFileHandle(filename);
                   const file = await handle.getFile();
                   const dataUrl = await fileToDataUrl(file);
-                  return { dataUrl, annotatedBlob: null };
+                  return { dataUrl, annotatedBlob: null, layers: [] };
                 } catch {
                   return null;
                 }
@@ -472,6 +488,8 @@ export default function App() {
         setState("form");
       } catch (err) {
         console.error("Recorder load error", err);
+        setExportError(err instanceof Error ? err.message : String(err));
+        if (mode === "screenshot" || mode === "snapshot") setStandaloneUnavailable(true);
         setState("form");
       }
     }
@@ -479,10 +497,16 @@ export default function App() {
     void load();
   }, []);
 
-  function handleAnnotationDone(blob: Blob) {
+  async function handleAnnotationDone(blob: Blob, layers: AnnotationLayer[]) {
+    if (reportIdRef.current) {
+      await saveStandaloneScreenshot(reportIdRef.current, blob, layers);
+    }
     setScreenshots((prev) =>
-      prev.map((entry, i) => (i === annotatingIndex ? { ...entry, annotatedBlob: blob } : entry))
+      prev.map((entry, i) =>
+        i === annotatingIndex ? { ...entry, annotatedBlob: blob, layers } : entry
+      )
     );
+    setCopyStatus("idle");
     setAnnotatingIndex(null);
     setState("form");
   }
@@ -492,8 +516,53 @@ export default function App() {
     setState("annotating");
   }
 
-  function handleDeleteScreenshot(index: number) {
-    setScreenshots((prev) => prev.filter((_, i) => i !== index));
+  async function handleDeleteScreenshot(index: number) {
+    setDeletingArtifact(true);
+    try {
+      if (reportIdRef.current) {
+        await deleteStandaloneReport(reportIdRef.current);
+        reportIdRef.current = null;
+        setStandaloneUnavailable(true);
+      }
+      setScreenshots((prev) => prev.filter((_, i) => i !== index));
+      setCopyStatus("idle");
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeletingArtifact(false);
+    }
+  }
+
+  async function handleDeleteSnapshot() {
+    setDeletingArtifact(true);
+    try {
+      await cleanupStandalone();
+      setDomSnapshots({});
+      setCounts((counts) => ({ ...counts, domSnapshots: 0 }));
+      setStandaloneUnavailable(true);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDeletingArtifact(false);
+    }
+  }
+
+  async function handleCopyImage() {
+    setCopyStatus("copying");
+    setCopyError(null);
+    try {
+      await copyScreenshot(screenshots[0]);
+      setCopyStatus("copied");
+    } catch (error) {
+      setCopyError(error instanceof Error ? error.message : String(error));
+      setCopyStatus("error");
+    }
+  }
+
+  async function cleanupStandalone() {
+    if (!reportIdRef.current) return;
+    await deleteStandaloneReport(reportIdRef.current);
+    reportIdRef.current = null;
   }
 
   // A standalone screenshot/snapshot with exactly one artifact and no session
@@ -505,8 +574,7 @@ export default function App() {
     if (screenshots.length + snapKeys.length !== 1) return null;
     const baseName = computeExportBaseName(formValues, session, zipTitleFilename, new Date());
     if (screenshots.length === 1) {
-      const { dataUrl, annotatedBlob } = screenshots[0];
-      return { blob: annotatedBlob ?? dataUrlToBlob(dataUrl), filename: `${baseName}.png` };
+      return { blob: screenshotPng(screenshots[0]), filename: `${baseName}.png` };
     }
     const html = domSnapshots[snapKeys[0]];
     return { blob: new Blob([html], { type: "text/html" }), filename: `${baseName}.html` };
@@ -525,15 +593,11 @@ export default function App() {
       const single = singleFileExport(exportConfig.zipTitleFilename);
       if (single) {
         downloadBlob(single.blob, single.filename);
+        await cleanupStandalone();
         setExportFilename(single.filename);
         setState("success");
         return;
       }
-
-      const { network: editedNetwork, redactedCount } = applyNetworkEdits(
-        debuggerEvents.network as CoreNetworkEvent[],
-        networkEdits
-      );
 
       const filename = await exportReportAsZip({
         session,
@@ -541,14 +605,16 @@ export default function App() {
         formValues,
         screenshots,
         domSnapshots,
-        debuggerEvents: { ...debuggerEvents, network: editedNetwork },
+        debuggerEvents,
         replayEvents,
         diagnostics,
         nestInFolder: exportConfig.zipFolderNesting,
         zipTitleFilename: exportConfig.zipTitleFilename,
         include,
-        redactedFieldCount: redactedCount,
+        networkEdits,
+        redaction,
       });
+      await cleanupStandalone();
       setExportFilename(filename);
       if (modeRef.current === "ring") {
         if (session?.videoOpfsFilename) {
@@ -597,7 +663,6 @@ export default function App() {
   }
 
   function handleReset() {
-    setScreenshots((prev) => prev.map((s) => ({ ...s, annotatedBlob: null })));
     setExportFilename(null);
     setExportError(null);
     setState("form");
@@ -613,11 +678,12 @@ export default function App() {
   useEffect(() => {
     void (async () => {
       try {
-        const { captureConfig } = await sendToBackground<{
+        const { captureConfig, networkFilter } = await sendToBackground<{
           captureConfig: CaptureConfig;
           networkFilter: NetworkFilterConfig;
         }>({ type: "get-settings" });
         setReplayStripAutofocus(captureConfig.replayStripAutofocus);
+        setRedaction(normalizeRedactionOptions(networkFilter.redaction));
       } catch {
         // Settings unavailable — leave the flag at its default (off).
       }
@@ -649,6 +715,7 @@ export default function App() {
       return (
         <AnnotationCanvas
           imageDataUrl={entry.dataUrl}
+          initialLayers={entry.layers}
           onDone={handleAnnotationDone}
           onCancel={() => {
             setAnnotatingIndex(null);
@@ -715,6 +782,14 @@ export default function App() {
     !session && (modeRef.current === "screenshot" || modeRef.current === "snapshot");
   const isSingleFileExport = isStandalone && screenshots.length + domSnapshotKeys.length === 1;
   const singleFileLabel = screenshots.length === 1 ? "Download PNG" : "Download HTML";
+  const canCopyImage =
+    isStandalone &&
+    modeRef.current === "screenshot" &&
+    screenshots.length === 1 &&
+    domSnapshotKeys.length === 0 &&
+    !standaloneUnavailable;
+  const networkCount =
+    debuggerEvents.network.length + debuggerEvents.websocket.length + debuggerEvents.sse.length;
 
   const jsonBytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length;
   const screenshotBytes = screenshots.reduce(
@@ -734,10 +809,10 @@ export default function App() {
       bytes: jsonBytes(debuggerEvents.console),
       toggleable: true,
     },
-    debuggerEvents.network.length > 0 && {
+    networkCount > 0 && {
       key: "network",
       label: "Network (+ WebSocket/SSE)",
-      count: debuggerEvents.network.length,
+      count: networkCount,
       bytes: jsonBytes([
         ...debuggerEvents.network,
         ...debuggerEvents.websocket,
@@ -1018,6 +1093,17 @@ export default function App() {
                   </div>
                 )}
               />
+              {isStandalone && modeRef.current === "snapshot" && domSnapshotKeys.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={isSubmitting || deletingArtifact}
+                  onClick={handleDeleteSnapshot}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete snapshot
+                </Button>
+              )}
 
               {screenshots.length > 0 && (
                 <>
@@ -1032,11 +1118,7 @@ export default function App() {
                       {screenshots.map((entry, i) => (
                         // biome-ignore lint/suspicious/noArrayIndexKey: screenshots have no stable ID
                         <div key={i} className="flex items-center gap-2">
-                          <img
-                            src={entry.dataUrl}
-                            alt={`Screenshot ${i + 1}`}
-                            className="h-10 w-auto shrink-0 rounded border border-border object-contain"
-                          />
+                          <ScreenshotPreview entry={entry} index={i} />
                           <span className="flex-1 text-xs text-muted-foreground">#{i + 1}</span>
                           {entry.annotatedBlob && (
                             <Badge variant="secondary" className="text-[10px] px-1 py-0">
@@ -1046,6 +1128,7 @@ export default function App() {
                           <button
                             type="button"
                             className="text-xs text-primary hover:underline"
+                            disabled={isSubmitting || deletingArtifact || copyStatus === "copying"}
                             onClick={() => openAnnotation(i)}
                           >
                             Annotate
@@ -1053,6 +1136,7 @@ export default function App() {
                           <button
                             type="button"
                             className="text-muted-foreground hover:text-destructive transition-colors"
+                            disabled={isSubmitting || deletingArtifact || copyStatus === "copying"}
                             onClick={() => handleDeleteScreenshot(i)}
                             aria-label={`Delete screenshot ${i + 1}`}
                           >
@@ -1163,6 +1247,8 @@ export default function App() {
                 edits={networkEdits}
                 onChange={setNetworkEdits}
                 replayTabId={session?.tabId}
+                redaction={redaction}
+                onRedactionChange={setRedaction}
               />
               <IncludeOptions
                 rows={includeRows}
@@ -1181,7 +1267,35 @@ export default function App() {
                 {exportError}
               </div>
             )}
-            <Button type="submit" disabled={isSubmitting} className="w-full">
+            {canCopyImage && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSubmitting || deletingArtifact || copyStatus === "copying"}
+                  onClick={handleCopyImage}
+                >
+                  <Copy className="h-4 w-4" />
+                  {copyStatus === "copying" ? "Copying…" : "Copy image"}
+                </Button>
+                {copyStatus === "copied" && <output className="text-sm">Image copied</output>}
+                {copyStatus === "error" && (
+                  <p role="alert" className="text-sm text-destructive">
+                    Could not copy image: {copyError}
+                  </p>
+                )}
+              </>
+            )}
+            <Button
+              type="submit"
+              disabled={
+                isSubmitting ||
+                deletingArtifact ||
+                standaloneUnavailable ||
+                copyStatus === "copying"
+              }
+              className="w-full"
+            >
               <Download className="h-4 w-4" />
               {isSubmitting ? "Exporting…" : isSingleFileExport ? singleFileLabel : "Export ZIP"}
             </Button>

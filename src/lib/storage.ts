@@ -1,3 +1,4 @@
+import { normalizeRedactionOptions } from "@browser-recorder/core";
 import {
   type CaptureConfig,
   DEFAULT_CAPTURE_CONFIG,
@@ -16,6 +17,7 @@ import {
 // Shared OPFS prefix — all extension-owned OPFS files use this to avoid
 // colliding with other extensions that might share the same origin storage.
 export const OPFS_PREFIX = "chrome-recorder-";
+export const STANDALONE_REPORT_LOCK = "standalone-report-registry";
 
 export function debuggerEventsOpfsFilename(sessionId: string): string {
   return `${OPFS_PREFIX}events-${sessionId}.ndjson`;
@@ -163,8 +165,10 @@ export async function saveCounts(counts: SessionCounts): Promise<void> {
 // Standalone (non-session) screenshots — stored as OPFS filenames, not data URLs,
 // to stay within chrome.storage.session's 10 MB quota.
 export async function appendStandaloneScreenshotFilename(filename: string): Promise<void> {
-  const existing = await getStandaloneScreenshotFilenames();
-  await chrome.storage.session.set({ [KEYS.screenshotFilenames]: [...existing, filename] });
+  await navigator.locks.request(STANDALONE_REPORT_LOCK, async () => {
+    const existing = await getStandaloneScreenshotFilenames();
+    await chrome.storage.session.set({ [KEYS.screenshotFilenames]: [...existing, filename] });
+  });
 }
 
 export async function getStandaloneScreenshotFilenames(): Promise<string[]> {
@@ -175,8 +179,10 @@ export async function getStandaloneScreenshotFilenames(): Promise<string[]> {
 // Standalone (non-session) DOM snapshots — stored as OPFS filenames, mirroring
 // the standalone screenshot handling.
 export async function appendStandaloneDomSnapshotFilename(filename: string): Promise<void> {
-  const existing = await getStandaloneDomSnapshotFilenames();
-  await chrome.storage.session.set({ [KEYS.domSnapshotFilenames]: [...existing, filename] });
+  await navigator.locks.request(STANDALONE_REPORT_LOCK, async () => {
+    const existing = await getStandaloneDomSnapshotFilenames();
+    await chrome.storage.session.set({ [KEYS.domSnapshotFilenames]: [...existing, filename] });
+  });
 }
 
 export async function getStandaloneDomSnapshotFilenames(): Promise<string[]> {
@@ -195,6 +201,7 @@ export async function getSettings(): Promise<{
     KEYS.networkFilter,
     KEYS.videoConfig,
   ]);
+  const networkFilter = result[KEYS.networkFilter] as Partial<NetworkFilterConfig> | undefined;
   return {
     captureConfig: {
       ...DEFAULT_CAPTURE_CONFIG,
@@ -202,7 +209,8 @@ export async function getSettings(): Promise<{
     },
     networkFilter: {
       ...DEFAULT_NETWORK_FILTER,
-      ...(result[KEYS.networkFilter] as NetworkFilterConfig | undefined),
+      ...networkFilter,
+      redaction: normalizeRedactionOptions(networkFilter?.redaction),
     },
     videoConfig: {
       ...DEFAULT_VIDEO_CONFIG,
@@ -218,7 +226,10 @@ export async function saveSettings(
 ): Promise<void> {
   await chrome.storage.local.set({
     [KEYS.captureConfig]: captureConfig,
-    [KEYS.networkFilter]: networkFilter,
+    [KEYS.networkFilter]: {
+      ...networkFilter,
+      redaction: normalizeRedactionOptions(networkFilter.redaction),
+    },
     [KEYS.videoConfig]: videoConfig,
   });
 }

@@ -1,3 +1,4 @@
+import { RedactionOptionsControl } from "@/components/redaction-options";
 import { ReplayPanel } from "@/components/replay-panel";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -5,6 +6,7 @@ import {
   type DebuggerNetworkEvent,
   type NetworkEdit,
   type NetworkField,
+  type RedactionOptions,
   scanNetworkEvents,
   toCurl,
 } from "@browser-recorder/core";
@@ -46,12 +48,16 @@ export function NetworkPrivacyReview({
   edits,
   onChange,
   replayTabId,
+  redaction,
+  onRedactionChange,
 }: {
   events: DebuggerNetworkEvent[];
   edits: Record<number, NetworkEdit>;
   onChange: (edits: Record<number, NetworkEdit>) => void;
   /** Live tab to replay against. When absent or ≤0 (e.g. ring export), no replay is offered. */
   replayTabId?: number;
+  redaction: RedactionOptions;
+  onRedactionChange: (redaction: RedactionOptions) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
@@ -142,6 +148,16 @@ export function NetworkPrivacyReview({
 
       {open && (
         <div id="network-privacy-details" className="mt-3 flex flex-col gap-2">
+          <RedactionOptionsControl
+            idPrefix="review-redaction"
+            value={redaction}
+            onChange={onRedactionChange}
+          />
+          <p className="text-xs text-muted-foreground">
+            Applies only to fields selected below and their retained URL aliases. Removing a request
+            also removes matching resource-timing entries. This does not redact arbitrary page text,
+            screenshots, DOM snapshots, or replay content.
+          </p>
           {flaggedCount > 0 && (
             <div className="flex items-center gap-3 text-xs">
               <span className="text-muted-foreground">

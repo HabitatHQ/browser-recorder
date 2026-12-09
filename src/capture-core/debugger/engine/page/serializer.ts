@@ -363,11 +363,12 @@ export const getRequestBodyPreview = (
   }
 
   if (typeof body === "string") {
-    return truncate(body, MAX_BODY_LENGTH);
+    return body.length <= 1_000_000 ? body : undefined;
   }
 
   if (body instanceof URLSearchParams) {
-    return truncate(body.toString(), MAX_BODY_LENGTH);
+    const text = body.toString();
+    return text.length <= 1_000_000 ? text : undefined;
   }
 
   if (typeof FormData !== "undefined" && body instanceof FormData) {

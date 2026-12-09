@@ -1,3 +1,4 @@
+import type { RedactionOptions } from "@browser-recorder/core";
 import { shouldHideHeader } from "../utils";
 
 export interface NetworkCapturePolicyInput {
@@ -5,6 +6,9 @@ export interface NetworkCapturePolicyInput {
   captureRequestBodies?: boolean;
   captureXhrFetchResponseBodies?: boolean;
   customRedactedHeaders?: readonly string[];
+  redaction?: RedactionOptions;
+  /** Private bridge-owned key: never part of application Session/capture metadata. */
+  redactionKey?: readonly number[];
 }
 
 export interface NetworkCapturePolicy {
