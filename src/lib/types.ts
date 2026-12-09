@@ -216,6 +216,9 @@ export type BgMessage =
   | { type: "save-ring-scope"; scope: RingScopeConfig }
   | { type: "get-error-log" }
   | { type: "clear-error-log" }
+  | { type: "get-debug-log" }
+  | { type: "set-debug-mode"; enabled: boolean }
+  | { type: "clear-debug-log" }
   | { type: "replay-request"; tabId: number; input: ReplayRequestInput };
 
 export type BgResponse<T = undefined> = { ok: true; data: T } | { ok: false; error: string };

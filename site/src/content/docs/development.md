@@ -89,9 +89,9 @@ Keep the root guides and their copies in `site/src/content/docs/` synchronized. 
 
 CI runs the root typecheck, lint, tests, and Chrome build. It does not run the CLI typecheck, Firefox build, or mutation tests; run those explicitly when affected. Mutation testing currently targets the network and dictation policy cores. Browser integration, recording permissions, and media capture still need browser smoke checks; unit tests alone do not establish browser compatibility.
 
-If local worktrees live under `.worktrees/`, Vitest also discovers their duplicate
-suites. Run `pnpm exec vitest run --exclude '.worktrees/**' --maxWorkers=2` to test
-only this checkout with bounded concurrency.
+`vitest.config.ts` resolves the extension's `@/` imports and excludes local worktree
+copies under `.worktrees/` and `.claude/worktrees/`. Use
+`pnpm exec vitest run --maxWorkers=2` for bounded local concurrency.
 
 ## Generating screenshots
 

@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { formatDuration, useElapsedMs, useSession } from "@/hooks/use-session";
+import { captureTargetError } from "@/lib/capture-target";
 import { sendToBackground } from "@/lib/messaging";
 import { canOpenSidePanel, openSidePanel, useDismiss, useSurface } from "@/lib/surface";
 import {
@@ -253,24 +254,28 @@ function RingSection() {
   );
 }
 
-function IdleView({ initialConfig }: { initialConfig: CaptureConfig }) {
+function IdleView({
+  initialConfig,
+  starting,
+  startError,
+  blockedReason,
+  onStart,
+}: {
+  initialConfig: CaptureConfig;
+  starting: boolean;
+  startError: string | null;
+  blockedReason: string | null;
+  onStart: (config: CaptureConfig) => Promise<void>;
+}) {
   const [config, setConfig] = useState<CaptureConfig>(initialConfig);
-  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dismiss = useDismiss();
 
   const toggle = (key: keyof CaptureConfig) => setConfig((c) => ({ ...c, [key]: !c[key] }));
 
   const startSession = async () => {
-    setStarting(true);
     setError(null);
-    try {
-      await sendToBackground({ type: "start-session", captureConfig: config });
-      dismiss();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setStarting(false);
-    }
+    await onStart(config);
   };
 
   const takeScreenshot = async () => {
@@ -293,10 +298,32 @@ function IdleView({ initialConfig }: { initialConfig: CaptureConfig }) {
 
   return (
     <div className="flex flex-col gap-3 p-4">
-      <Button className="w-full" onClick={startSession} disabled={starting}>
+      <Button
+        className="w-full"
+        onClick={startSession}
+        disabled={starting || blockedReason !== null}
+        aria-describedby={blockedReason ? "capture-target-error" : undefined}
+      >
         <Circle className="h-3 w-3 fill-current" />
         {starting ? "Starting…" : "Start session"}
       </Button>
+      {blockedReason && (
+        <output id="capture-target-error" className="text-xs text-muted-foreground">
+          {blockedReason}
+        </output>
+      )}
+      {startError && (
+        <div role="alert" className="text-xs text-destructive">
+          <p>{startError}</p>
+          <button
+            type="button"
+            className="mt-1 underline"
+            onClick={() => chrome.runtime.openOptionsPage()}
+          >
+            Open settings and debug mode
+          </button>
+        </div>
+      )}
       <p className="text-center text-[10px] text-muted-foreground/60 -mt-2">⌥⇧R</p>
 
       <Separator />
@@ -369,7 +396,12 @@ function IdleView({ initialConfig }: { initialConfig: CaptureConfig }) {
       <Separator />
 
       <div className="flex flex-col gap-1">
-        <Button variant="outline" className="w-full" onClick={takeScreenshot}>
+        <Button
+          variant="outline"
+          className="w-full"
+          onClick={takeScreenshot}
+          disabled={starting || blockedReason !== null}
+        >
           <Camera className="h-4 w-4" />
           Screenshot
         </Button>
@@ -379,7 +411,12 @@ function IdleView({ initialConfig }: { initialConfig: CaptureConfig }) {
       </div>
 
       <div className="flex flex-col gap-1">
-        <Button variant="outline" className="w-full" onClick={snapshotDom}>
+        <Button
+          variant="outline"
+          className="w-full"
+          onClick={snapshotDom}
+          disabled={starting || blockedReason !== null}
+        >
           <FileCode className="h-4 w-4" />
           Snapshot DOM
         </Button>
@@ -605,6 +642,26 @@ export default function App() {
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [currentTabId, setCurrentTabId] = useState<number | null>(null);
   const [currentWindowId, setCurrentWindowId] = useState<number | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
+  const [blockedReason, setBlockedReason] = useState<string | null>("Checking the current page…");
+  const dismiss = useDismiss();
+
+  // Storage publishes "starting" before the reply arrives. Keep ownership here
+  // so switching views cannot discard a rejected start's error or pending state.
+  const startSession = async (config: CaptureConfig) => {
+    if (starting) return;
+    setStarting(true);
+    setStartError(null);
+    try {
+      await sendToBackground({ type: "start-session", captureConfig: config });
+      dismiss();
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStarting(false);
+    }
+  };
 
   // Offer promotion to the side panel only from the popup, only when the flag is
   // on, and only where the browser supports it (Chromium 114+ / Firefox).
@@ -632,13 +689,38 @@ export default function App() {
       .catch(() => {})
       .finally(() => setSettingsLoaded(true));
 
-    chrome.tabs
-      .query({ active: true, currentWindow: true })
-      .then(([tab]) => {
-        if (tab?.id != null) setCurrentTabId(tab.id);
-        if (tab?.windowId != null) setCurrentWindowId(tab.windowId);
-      })
-      .catch(() => {});
+    let generation = 0;
+    const refreshTarget = () => {
+      const request = ++generation;
+      void chrome.tabs
+        .query({ active: true, currentWindow: true })
+        .then(([tab]) => {
+          if (request !== generation) return;
+          setCurrentTabId(tab?.id ?? null);
+          setCurrentWindowId(tab?.windowId ?? null);
+          setBlockedReason(tab ? captureTargetError(tab.url) : "No active tab found.");
+        })
+        .catch(() => {
+          if (request !== generation) return;
+          setBlockedReason("Could not read the current tab. Reopen Browser Recorder to try again.");
+        });
+    };
+    const onTabUpdated = (
+      _tabId: number,
+      changes: chrome.tabs.TabChangeInfo,
+      tab: chrome.tabs.Tab
+    ) => {
+      if (tab.active && (changes.url !== undefined || changes.status === "complete"))
+        refreshTarget();
+    };
+    chrome.tabs.onActivated.addListener(refreshTarget);
+    chrome.tabs.onUpdated.addListener(onTabUpdated);
+    refreshTarget();
+    return () => {
+      generation++;
+      chrome.tabs.onActivated.removeListener(refreshTarget);
+      chrome.tabs.onUpdated.removeListener(onTabUpdated);
+    };
   }, []);
 
   return (
@@ -675,10 +757,16 @@ export default function App() {
 
       {!loading &&
         settingsLoaded &&
-        (session ? (
+        (session && session.status !== "starting" && !starting ? (
           <ActiveView currentTabId={currentTabId} />
         ) : (
-          <IdleView initialConfig={initialConfig} />
+          <IdleView
+            initialConfig={initialConfig}
+            starting={starting || session?.status === "starting"}
+            startError={startError}
+            blockedReason={blockedReason}
+            onStart={startSession}
+          />
         ))}
     </div>
   );

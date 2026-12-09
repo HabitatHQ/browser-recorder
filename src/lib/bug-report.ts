@@ -1,3 +1,4 @@
+import type { DebugLog } from "@/lib/debug-log";
 import type { Diagnostics } from "@/lib/diagnostics";
 import type { ExtensionError } from "@/lib/error-log";
 import type { CaptureConfig, NetworkFilterConfig } from "@/lib/types";
@@ -32,6 +33,7 @@ export interface ReportData {
   settings: SettingsSummary;
   diagnostics: Diagnostics | null;
   errorLog: ExtensionError[];
+  debugLog?: DebugLog;
 }
 
 export function summarizeSettings(cc: CaptureConfig, nf: NetworkFilterConfig): SettingsSummary {
@@ -107,6 +109,7 @@ export function buildFullDiagnostics(data: ReportData): string {
       settings: data.settings,
       diagnostics: data.diagnostics,
       errors: data.errorLog,
+      debugLog: data.debugLog,
     },
     null,
     2

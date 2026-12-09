@@ -69,12 +69,52 @@ const KEYS = {
   // Crash-safe copy of the active session in chrome.storage.local. Unlike
   // chrome.storage.session this survives a browser crash. Cleared on discard.
   crashSession: "crashSession",
+  reloadSessionState: "reloadSessionState",
 } as const;
 
 // Session state lives in chrome.storage.session (cleared on browser restart)
 export async function getSession(): Promise<Session | null> {
   const result = await chrome.storage.session.get(KEYS.session);
   return (result[KEYS.session] as Session | undefined) ?? null;
+}
+
+/** Extension reload clears session storage; checkpoint before requesting it. */
+export async function checkpointSessionForReload(): Promise<void> {
+  const values = await chrome.storage.session.get(null);
+  await chrome.storage.local.set({ [KEYS.reloadSessionState]: { version: 1, values } });
+}
+
+export async function clearSessionReloadCheckpoint(): Promise<void> {
+  await chrome.storage.local.remove(KEYS.reloadSessionState);
+}
+
+/** Restore artifact registries before startup's orphan-file sweep can run. */
+export async function restoreSessionAfterReload(): Promise<void> {
+  const result = await chrome.storage.local.get(KEYS.reloadSessionState);
+  const saved: unknown = result[KEYS.reloadSessionState];
+  if (saved === undefined) return;
+  if (
+    !saved ||
+    typeof saved !== "object" ||
+    !("version" in saved) ||
+    saved.version !== 1 ||
+    !("values" in saved) ||
+    !saved.values ||
+    typeof saved.values !== "object" ||
+    Array.isArray(saved.values)
+  ) {
+    throw new Error(
+      "The saved session checkpoint is invalid. Existing recording files were not removed."
+    );
+  }
+  await chrome.storage.session.set(saved.values as Record<string, unknown>);
+  await clearSessionReloadCheckpoint();
+}
+
+/** Failed starts must not discard unrelated standalone artifact registries. */
+export async function clearActiveSession(): Promise<void> {
+  await chrome.storage.session.remove([KEYS.session, KEYS.counts]);
+  await chrome.storage.local.remove(KEYS.crashSession);
 }
 
 export async function setSession(session: Session | null): Promise<void> {
@@ -181,6 +221,17 @@ export async function saveSettings(
     [KEYS.networkFilter]: networkFilter,
     [KEYS.videoConfig]: videoConfig,
   });
+}
+
+/** Restore capture defaults without deleting recordings or diagnostic history. */
+export async function resetPreferences(): Promise<void> {
+  await chrome.storage.local.remove([
+    KEYS.captureConfig,
+    KEYS.networkFilter,
+    KEYS.videoConfig,
+    KEYS.ringConfig,
+  ]);
+  await chrome.storage.session.remove(KEYS.ringPins);
 }
 
 export async function getRingConfig(): Promise<RingConfig> {

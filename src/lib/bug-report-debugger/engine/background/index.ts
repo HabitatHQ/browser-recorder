@@ -12,6 +12,7 @@ import type { NetworkCapturePolicyInput } from "@/capture-core/debugger/engine/p
 import type { DebuggerRuntimeResponse } from "@/capture-core/debugger/types";
 import { reportNonFatalError } from "@/shared/lib/errors";
 import { isDebuggerRuntimeMessage } from "../../messaging";
+import { executeDebuggerScript } from "./injection";
 import { createDebuggerSessionStore } from "./session-store";
 
 interface BridgeCaptureConfig {
@@ -124,25 +125,20 @@ export function registerDebuggerBackgroundListeners(
 
   return {
     startSession: async (tabId, captureConfig?) => {
-      if (chrome.scripting?.executeScript) {
-        const config = {
-          fullSelectorPath: captureConfig?.fullSelectorPath ?? true,
-          performance: captureConfig?.performance ?? false,
-          network: captureConfig?.network,
-        };
-        await chrome.scripting
-          .executeScript({
-            target: { tabId },
-            world: "MAIN",
-            func: (cfg: typeof config) => {
-              (
-                window as Window & { __recorderCaptureConfig?: typeof cfg }
-              ).__recorderCaptureConfig = cfg;
-            },
-            args: [config],
-          })
-          .catch(() => {});
-      }
+      const config = {
+        fullSelectorPath: captureConfig?.fullSelectorPath ?? true,
+        performance: captureConfig?.performance ?? false,
+        network: captureConfig?.network,
+      };
+      await executeDebuggerScript({
+        target: { tabId },
+        world: "MAIN",
+        func: (cfg: typeof config) => {
+          (window as Window & { __recorderCaptureConfig?: typeof cfg }).__recorderCaptureConfig =
+            cfg;
+        },
+        args: [config],
+      });
       return store.startSession({ captureTabId: tabId, captureType: "screenshot" });
     },
     discardSession: (sessionId) => store.discardSession(sessionId),

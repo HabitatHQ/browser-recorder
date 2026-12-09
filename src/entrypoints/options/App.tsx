@@ -1,4 +1,5 @@
 import { Logo } from "@/components/logo";
+import { RecoveryControls } from "@/components/recovery-controls";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -12,6 +13,7 @@ import {
   buildIssueUrl,
   summarizeSettings,
 } from "@/lib/bug-report";
+import type { DebugLog } from "@/lib/debug-log";
 import type { Diagnostics } from "@/lib/diagnostics";
 import type { ExtensionError } from "@/lib/error-log";
 import { sendToBackground } from "@/lib/messaging";
@@ -28,7 +30,7 @@ import {
   type VideoFormat,
 } from "@/lib/types";
 import { Bug, Copy, HardDrive } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 // Maps each explicit format to its probe MIME type
 const FORMAT_MIME: Record<Exclude<VideoFormat, "auto">, string> = {
@@ -74,6 +76,9 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [errorLog, setErrorLog] = useState<ExtensionError[]>([]);
   const [diagnostics, setDiagnostics] = useState<Diagnostics | null>(null);
+  const [debugLog, setDebugLog] = useState<DebugLog | null>(null);
+  const [debugError, setDebugError] = useState<string | null>(null);
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(true);
   const [copied, setCopied] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
   // Persistent-storage status. `persist()` is one-way — there is no API to
@@ -84,6 +89,35 @@ export default function App() {
   );
   const [persistBusy, setPersistBusy] = useState(false);
   const [persistError, setPersistError] = useState<string | null>(null);
+  const recoveryReloading = useRef(false);
+
+  const fetchDiagnostics = useCallback(async () => {
+    const [freshDiagnostics, freshErrors, freshDebugLog] = await Promise.all([
+      sendToBackground<Diagnostics>({ type: "get-diagnostics" }),
+      sendToBackground<ExtensionError[]>({ type: "get-error-log" }),
+      sendToBackground<DebugLog>({ type: "get-debug-log" }),
+    ]);
+    setDiagnostics(freshDiagnostics);
+    setErrorLog(freshErrors);
+    setDebugLog(freshDebugLog);
+    return { diagnostics: freshDiagnostics, errorLog: freshErrors, debugLog: freshDebugLog };
+  }, []);
+
+  const refreshDiagnostics = useCallback(async () => {
+    setDiagnosticsBusy(true);
+    setDebugError(null);
+    try {
+      await fetchDiagnostics();
+    } catch (e) {
+      setDebugError(`Couldn't refresh diagnostics: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDiagnosticsBusy(false);
+    }
+  }, [fetchDiagnostics]);
+
+  useEffect(() => {
+    void refreshDiagnostics();
+  }, [refreshDiagnostics]);
 
   // Formats supported by MediaRecorder in this browser context
   const supportedFormats = useMemo<VideoFormat[]>(() => {
@@ -114,12 +148,6 @@ export default function App() {
         setRingAllowText(rc.scope.allow.join("\n"));
         setRingBlockText(rc.scope.block.join("\n"));
       })
-      .catch(() => {});
-    sendToBackground<ExtensionError[]>({ type: "get-error-log" })
-      .then((log) => setErrorLog(log))
-      .catch(() => {});
-    sendToBackground<Diagnostics>({ type: "get-diagnostics" })
-      .then((d) => setDiagnostics(d))
       .catch(() => {});
   }, []);
 
@@ -159,6 +187,7 @@ export default function App() {
     settings: summarizeSettings(captureConfig, networkFilter),
     diagnostics,
     errorLog,
+    debugLog: debugLog ?? undefined,
   });
 
   const openBugReport = () => {
@@ -174,12 +203,19 @@ export default function App() {
 
   const copyDiagnostics = async () => {
     setReportError(null);
+    setCopied(false);
+    setDiagnosticsBusy(true);
     try {
-      await navigator.clipboard.writeText(buildFullDiagnostics(buildReportData()));
+      const snapshot = await fetchDiagnostics();
+      await navigator.clipboard.writeText(
+        buildFullDiagnostics({ ...buildReportData(), ...snapshot })
+      );
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (e) {
       setReportError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDiagnosticsBusy(false);
     }
   };
 
@@ -192,10 +228,34 @@ export default function App() {
     }
   };
 
+  const toggleDebugMode = async (enabled: boolean) => {
+    setDebugError(null);
+    setDiagnosticsBusy(true);
+    try {
+      setDebugLog(await sendToBackground<DebugLog>({ type: "set-debug-mode", enabled }));
+    } catch (e) {
+      setDebugError(`Couldn't update debug mode: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDiagnosticsBusy(false);
+    }
+  };
+
+  const clearDebugEntries = async () => {
+    setDebugError(null);
+    setDiagnosticsBusy(true);
+    try {
+      setDebugLog(await sendToBackground<DebugLog>({ type: "clear-debug-log" }));
+    } catch (e) {
+      setDebugError(`Couldn't clear debug log: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setDiagnosticsBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!isDirty) return;
     const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
+      if (!recoveryReloading.current) e.preventDefault();
     };
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
@@ -917,6 +977,103 @@ export default function App() {
 
         <section className="mb-8">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
+            Debug mode
+          </h2>
+          <Separator className="mb-4" />
+          <div className="flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="opt-debug-mode" className="font-medium">
+                  Enable debug mode
+                </Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Saved immediately, separately from capture settings. Off by default.
+                </p>
+              </div>
+              <Switch
+                id="opt-debug-mode"
+                checked={debugLog?.enabled ?? false}
+                disabled={diagnosticsBusy || debugLog === null}
+                onChange={(e) => void toggleDebugMode(e.target.checked)}
+              />
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Keeps the latest 200 static extension lifecycle markers and times locally across
+              background restarts, not page content, URLs, or request payloads. Disabling stops new
+              entries but keeps history until cleared. Internal errors and capture-health
+              diagnostics are separate and remain available with debug mode off.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              If Start session does nothing, enable debug mode, switch to a normal website, try
+              again, then refresh here. Start session is disabled on unsupported URLs, including
+              Chrome Web Store and browser pages such as chrome://extensions.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" onClick={refreshDiagnostics} disabled={diagnosticsBusy}>
+                {diagnosticsBusy ? "Loading…" : "Refresh diagnostics and log"}
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={clearDebugEntries}
+                disabled={diagnosticsBusy || !debugLog?.entries.length}
+              >
+                Clear debug log
+              </Button>
+            </div>
+            {debugError && (
+              <p role="alert" className="text-xs text-destructive">
+                {debugError}
+              </p>
+            )}
+            {debugLog && (
+              <div>
+                <p className="text-xs text-muted-foreground mb-2">
+                  Debug mode {debugLog.enabled ? "on" : "off"} · {debugLog.entries.length} marker(s)
+                </p>
+                {debugLog.entries.length ? (
+                  <ol
+                    aria-label="Debug lifecycle log"
+                    className="max-h-64 overflow-auto rounded-md border border-border p-3 text-xs font-mono space-y-1"
+                  >
+                    {debugLog.entries.map((entry, index) => (
+                      <li key={`${entry.at}-${index}`} className="break-words">
+                        <time dateTime={new Date(entry.at).toISOString()}>
+                          {new Date(entry.at).toLocaleString()}
+                        </time>{" "}
+                        {entry.event}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="text-xs text-muted-foreground">No debug markers recorded.</p>
+                )}
+              </div>
+            )}
+            <details className="text-xs">
+              <summary className="cursor-pointer">
+                Capture-health diagnostics and internal errors
+              </summary>
+              <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border p-3">
+                {JSON.stringify({ diagnostics, errors: errorLog }, null, 2)}
+              </pre>
+            </details>
+            <p className="text-xs text-muted-foreground">
+              Copy full diagnostics fetches fresh diagnostics, internal errors, and the debug log.
+              Debug markers contain no page data, but diagnostic/error text may contain browser
+              details such as URLs. Review the copied report before manually sharing it. Debug
+              entries are not included in the prefilled GitHub issue URL.
+            </p>
+          </div>
+        </section>
+
+        <RecoveryControls
+          onReloadingChange={(reloading) => {
+            recoveryReloading.current = reloading;
+          }}
+        />
+
+        <section className="mb-8">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
             Report a bug
           </h2>
           <Separator className="mb-4" />
@@ -924,8 +1081,9 @@ export default function App() {
           <div className="flex flex-col gap-3">
             <p className="text-xs text-muted-foreground">
               Opens a prefilled GitHub issue with your extension version, browser, OS, a
-              capture-settings summary, and recent internal errors. Page content and raw settings
-              (URLs, custom header names) are never included — only counts.
+              capture-settings summary, and recent internal errors. Raw exclusion patterns and
+              custom header names are reduced to counts. Diagnostic/error text can contain browser
+              details such as URLs; review it before sharing.
             </p>
             <p className="text-xs text-muted-foreground">
               {errorLog.length > 0
@@ -937,7 +1095,7 @@ export default function App() {
                 <Bug className="h-4 w-4" />
                 Report a bug
               </Button>
-              <Button variant="outline" onClick={copyDiagnostics}>
+              <Button variant="outline" onClick={copyDiagnostics} disabled={diagnosticsBusy}>
                 <Copy className="h-4 w-4" />
                 {copied ? "Copied ✓" : "Copy full diagnostics"}
               </Button>

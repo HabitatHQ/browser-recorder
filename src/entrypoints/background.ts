@@ -3,6 +3,14 @@ import {
   registerDebuggerBackgroundListeners,
 } from "@/lib/bug-report-debugger/engine/background";
 import { isDebuggerRuntimeMessage } from "@/lib/bug-report-debugger/messaging";
+import { captureTargetError } from "@/lib/capture-target";
+import {
+  clearDebugLog,
+  getDebugLog,
+  loadDebugLog,
+  recordDebugEvent,
+  setDebugMode,
+} from "@/lib/debug-log";
 import {
   bumpStage,
   expectStage,
@@ -35,6 +43,7 @@ import {
   addRingPin,
   appendStandaloneDomSnapshotFilename,
   appendStandaloneScreenshotFilename,
+  clearActiveSession,
   debuggerEventsOpfsFilename,
   domSnapshotOpfsFilename,
   getCounts,
@@ -47,6 +56,7 @@ import {
   getStandaloneScreenshotFilenames,
   removeRingPin,
   replayOpfsFilename,
+  restoreSessionAfterReload,
   ringBufferOpfsFilename,
   saveCounts,
   saveRingConfig,
@@ -283,6 +293,11 @@ async function deleteRingBufferFile(): Promise<void> {
 }
 
 async function initState(): Promise<void> {
+  await restoreSessionAfterReload();
+  await loadDebugLog().catch((err: unknown) =>
+    reportNonFatalError("Failed to load debug log", err)
+  );
+  recordDebugEvent("background.initialize");
   bgSession = await getSession();
   if (!bgSession) {
     // chrome.storage.session was cleared — check for a crash-safe backup in
@@ -293,6 +308,18 @@ async function initState(): Promise<void> {
       bgSession = backup;
       sessionFromCrashRecovery = true;
     }
+  }
+  if (bgSession?.status === "starting") {
+    // No startup operation survives a worker restart. Drop its reservation so
+    // an interrupted injection cannot leave Start permanently blocked.
+    if (bgSession.debuggerSessionId) {
+      await debuggerBridge
+        .discardSession(bgSession.debuggerSessionId)
+        .catch((err: unknown) => reportNonFatalError("Failed to discard interrupted startup", err));
+    }
+    bgSession = null;
+    await clearActiveSession();
+    recordDebugEvent("session.start.interrupted");
   }
   bgCounts = await getCounts();
   ringConfig = await getRingConfig();
@@ -747,7 +774,11 @@ export default defineBackground(() => {
   // queued events run. Runs after the synchronous registration above so a
   // freshly-woken worker can already receive the message that woke it.
   void initializeBackgroundState()
-    .catch((err: unknown) => reportNonFatalError("Background initialization failed", err))
+    .then(() => recordDebugEvent("background.ready"))
+    .catch((err: unknown) => {
+      recordDebugEvent("background.initialize.failed");
+      reportNonFatalError("Background initialization failed", err);
+    })
     .finally(() => resolveBackgroundReady());
 });
 
@@ -771,6 +802,17 @@ async function handleMessage(message: BgMessage) {
       await clearErrorLog();
       return ok(undefined);
 
+    case "get-debug-log":
+      return ok(getDebugLog());
+
+    case "set-debug-mode":
+      await setDebugMode(message.enabled);
+      return ok(getDebugLog());
+
+    case "clear-debug-log":
+      await clearDebugLog();
+      return ok(getDebugLog());
+
     case "get-settings":
       return ok(await getSettings());
 
@@ -779,14 +821,18 @@ async function handleMessage(message: BgMessage) {
       return ok(undefined);
 
     case "start-session": {
+      recordDebugEvent("session.start.request");
       if (bgSession) return fail("Session already active");
 
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      if (!tab?.id) return fail("No active tab found");
-
-      // An explicit session owns the single video stream — suspend the ring.
-      await pauseRingForSession();
-
+      if (tab?.id == null) return fail("No active tab found");
+      const targetError = captureTargetError(tab.url);
+      if (targetError) {
+        recordDebugEvent("session.start.unsupported-page");
+        return fail(targetError);
+      }
+      // Reserve ownership after the tab query, before any further awaits.
+      if (bgSession) return fail("Session already active");
       const session: Session = {
         id: crypto.randomUUID(),
         tabId: tab.id,
@@ -807,58 +853,89 @@ async function handleMessage(message: BgMessage) {
 
       bgSession = session;
       bgCounts = emptyCounts();
-      await persistSession();
-
-      // Declare which captures are expected this session so the diagnostics
-      // panel can flag any that produce nothing.
-      resetDiagnostics(session.id);
-      const cc = message.captureConfig;
-      if (cc.console) expectStage("debugger", "events");
-      if (cc.replay) expectStage("replay", "inject");
-      if (cc.video) expectStage("video", "start");
-
-      const { networkFilter } = await getSettings();
+      let stage = "prepare";
       try {
+        recordDebugEvent("session.start.prepare");
+        await pauseRingForSession();
+        await persistSession();
+
+        resetDiagnostics(session.id);
+        const cc = message.captureConfig;
+        if (cc.console) expectStage("debugger", "events");
+        if (cc.replay) expectStage("replay", "inject");
+        if (cc.video) expectStage("video", "start");
+
+        const { networkFilter } = await getSettings();
+        stage = "page-capture";
+        recordDebugEvent("session.start.page-capture");
         const { sessionId: dbgId } = await debuggerBridge.startSession(tab.id, {
           ...message.captureConfig,
           network: networkFilter,
         });
-        bgSession.debuggerSessionId = dbgId;
-      } catch (err) {
-        reportNonFatalError("Failed to start debugger session", err);
-        bgSession = null;
+        session.debuggerSessionId = dbgId;
+        // Accept streamed events while optional captures initialize. The UI
+        // remains pending until this request returns successfully.
+        session.status = "recording";
         await persistSession();
-        await resumeRingAfterSession();
-        return fail("Network capture could not start for this page.");
-      }
 
-      bgSession.status = "recording";
-      await persistSession();
-
-      if (message.captureConfig.domSnapshots) {
-        await captureAndStoreDomSnapshot(tab.id, "start");
-      }
-
-      if (message.captureConfig.replay) {
-        await injectReplayRecorderIntoTab(tab.id);
-      }
-
-      if (message.captureConfig.video) {
-        if ("tabCapture" in chrome) {
-          await startVideoCapture(tab.id, bgSession);
-        } else {
-          await startFirefoxVideoCapture(bgSession);
+        if (cc.domSnapshots) {
+          stage = "dom-snapshot";
+          recordDebugEvent("session.start.dom-snapshot");
+          await captureAndStoreDomSnapshot(tab.id, "start");
         }
-        markStageOk("video", "start");
+        if (cc.replay) {
+          stage = "replay";
+          recordDebugEvent("session.start.replay");
+          await injectReplayRecorderIntoTab(tab.id);
+        }
+        if (cc.video) {
+          stage = "video";
+          recordDebugEvent("session.start.video");
+          if ("tabCapture" in chrome) {
+            await startVideoCapture(tab.id, session);
+          } else {
+            await startFirefoxVideoCapture(session);
+          }
+        }
+
+        stage = "commit";
+        await chrome.action.setBadgeText({ text: "REC" });
+        await chrome.action.setBadgeBackgroundColor({ color: "#ef4444" });
+        recordDebugEvent("session.start.ready");
+        return ok(session);
+      } catch (err) {
+        recordDebugEvent(`session.start.failed.${stage}`);
+        failStage("session", stage, err);
+        reportNonFatalError(`Session startup failed (${stage})`, err);
+        clearAutoCaptureTimers();
+        if (session.captureConfig.replay) await stopReplayInTab(session.tabId);
+        if (session.videoOpfsFilename) {
+          if ("tabCapture" in chrome) await stopVideoCapture();
+          else if (firefoxVideoTabId != null) {
+            await chrome.tabs.remove(firefoxVideoTabId).catch(() => {});
+            firefoxVideoTabId = null;
+          }
+        }
+        if (session.debuggerSessionId) {
+          await debuggerBridge
+            .discardSession(session.debuggerSessionId)
+            .catch((cleanupError) =>
+              reportNonFatalError("Failed to clean up startup capture", cleanupError)
+            );
+        }
+        bgSession = null;
+        bgCounts = emptyCounts();
+        await clearActiveSession();
+        await chrome.action.setBadgeText({ text: "" });
+        await resumeRingAfterSession();
+        return fail(
+          `Could not start session during ${stage}: ${err instanceof Error ? err.message : String(err)}`
+        );
       }
-
-      chrome.action.setBadgeText({ text: "REC" });
-      chrome.action.setBadgeBackgroundColor({ color: "#ef4444" });
-
-      return ok(bgSession);
     }
 
     case "stop-session": {
+      recordDebugEvent("session.stop.request");
       if (!bgSession) return fail("No active session");
       // Resume first so MediaRecorder is in a stoppable state and rrweb stops cleanly.
       const wasStopPaused = bgSession.status === "paused";
@@ -903,10 +980,12 @@ async function handleMessage(message: BgMessage) {
       });
       recorderTabId = recorderTab.id ?? null;
       await resumeRingAfterSession();
+      recordDebugEvent("session.stop.ready");
       return ok(undefined);
     }
 
     case "pause-session": {
+      recordDebugEvent("session.pause.request");
       if (!bgSession || bgSession.status !== "recording") return fail("No active recording");
       bgSession.status = "paused";
       await persistSession();
@@ -924,6 +1003,7 @@ async function handleMessage(message: BgMessage) {
     }
 
     case "resume-session": {
+      recordDebugEvent("session.resume.request");
       if (!bgSession || bgSession.status !== "paused") return fail("Session is not paused");
       bgSession.status = "recording";
       await persistSession();
@@ -939,6 +1019,7 @@ async function handleMessage(message: BgMessage) {
     }
 
     case "discard-session": {
+      recordDebugEvent("session.discard.request");
       recorderTabId = null;
       clearAutoCaptureTimers();
       if (bgSession?.captureConfig.video) {
@@ -1320,6 +1401,11 @@ async function closeOffscreenIfOpen(): Promise<void> {
 }
 
 async function handleOffscreenMessage(msg: OffscreenMsg): Promise<void> {
+  if (msg.type === "offscreen-ready") {
+    markStageOk("video", "start");
+    recordDebugEvent("video.start.ready");
+    return;
+  }
   if (msg.type === "offscreen-recording-done") {
     bumpStage("video", "write", msg.totalBytes);
     await closeOffscreenIfOpen();

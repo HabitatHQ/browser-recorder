@@ -48,6 +48,35 @@ the entire explicit session, including while that session is paused. On Firefox,
 the separate picker-mediated video stream is not controlled by the popup's
 pause/resume buttons; stop or discard the session to end that video capture.
 
+### Debug mode and troubleshooting
+
+If **Start session** appears to do nothing:
+
+1. Switch to a normal `https://` website and try again. **Start session** is disabled on unsupported URLs, with a reason shown in the popup. Chrome Web Store, browser-internal pages such as `chrome://extensions` / `about:debugging`, and extension pages cannot be captured.
+
+   If startup fails, the popup keeps the error visible and offers a link to debug settings. Each page-capture injection has a 10-second deadline; if it times out, check Chrome's **Site access** setting for Browser Recorder, wait for the page to finish loading, then try again. A failed start is rolled back rather than leaving a phantom recording.
+
+2. Open **Options → Debug mode** and enable **Enable debug mode**. This setting saves immediately, independently of **Save settings**; it is not Chrome's Developer mode.
+3. Return to the website, open the popup, and try **Start session** again.
+4. Return to Options and click **Refresh diagnostics and log**. Review the timestamped lifecycle markers and expand **Capture-health diagnostics and internal errors** for failures.
+5. If you need help, click **Copy full diagnostics** to fetch a fresh snapshot of diagnostics, internal errors, and the debug log. Only debug markers are content-free: diagnostic/error text may contain browser details such as URLs. Review the copied report before manually sharing it with your bug report. Debug entries are not included in the prefilled GitHub issue URL.
+
+Debug mode is off by default. It keeps up to 200 recent static extension lifecycle markers and their times in local browser storage across background/service-worker restarts, not page content, URLs, or request payloads. Disabling it stops new entries without deleting history; **Clear debug log** removes that history without changing the toggle. Storage failures can prevent persistence. Internal errors and capture-health diagnostics are separate and remain available with debug mode off. No debug log is automatically uploaded.
+
+#### Here be dragons: extension recovery
+
+If the extension remains stuck, expand **Options → Here be dragons** below Debug mode. These controls work without a response from the background worker. Each action has its own scope warning and **Cancel** / **Confirm** step:
+
+- **Restart extension workers (reload extension)** reloads the entire extension, rather than independently restarting a worker. It interrupts active capture and loses unsaved option edits, but preserves saved settings, recordings, and artifacts.
+- **Clear extension caches** deletes only Cache Storage caches belonging to the extension origin and reports the actual number deleted. It does not clear OPFS recordings, saved artifacts, settings, website caches, the browser's global HTTP cache, or packaged extension JavaScript/CSS. It does not reload the extension.
+- **Reset preferences and restart** restores only capture, network, video, and continuous-capture ring preferences to defaults, clears ring pins, then reloads the extension. Active capture is interrupted and unsaved option edits are lost. Saved recordings and artifacts, diagnostic history, and the debug-mode toggle are preserved.
+
+Before either reload action, session metadata is saved in local extension storage so saved artifacts remain discoverable after restart. If that storage step fails, the extension is not reloaded; a preference reset may already have completed. Resolve the error before retrying the recovery control.
+
+If cache clearing or a preference reset fails, the error is shown and some deletions may already have completed. A failed preference reset does not trigger an extension reload.
+
+Stop and save any active capture before either reload action. Reloading can close Options and other extension pages; reopen **Extension options** from Browser Recorder's browser extension menu afterward. None of these actions purges recordings or clears diagnostic logs; use the existing **Clear debug log** and **Clear error log** controls if you intend to remove those histories.
+
 ### Capture channels and settings
 
 The popup has per-session switches for **Console**, **Network**, **Interactions**,

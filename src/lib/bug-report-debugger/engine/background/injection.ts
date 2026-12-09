@@ -1,8 +1,33 @@
+import { captureTargetError } from "@/lib/capture-target";
 import { reportNonFatalError } from "@/shared/lib/errors";
 
 // WXT bundles defineUnlistedScript entrypoints to these filenames
 const CONTENT_BRIDGE_FILE = "debugger-content-bridge.js";
 const PAGE_RUNTIME_FILE = "debugger-page.js";
+const INJECTION_TIMEOUT_MS = 10_000;
+
+// Browser permission prompts and navigations can leave executeScript pending.
+// Bound each request here so a late result cannot resume a failed session start.
+export async function executeDebuggerScript<Args extends unknown[], Result>(
+  injection: chrome.scripting.ScriptInjection<Args, Result>
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Promise.withResolvers is unavailable on supported older Chromium versions.
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(
+        new Error(
+          "Page capture did not respond within 10 seconds. Check the extension's site access, wait for the page to finish loading, then try again."
+        )
+      );
+    }, INJECTION_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([chrome.scripting.executeScript(injection), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function createSessionId(): string {
   return typeof crypto?.randomUUID === "function"
@@ -11,10 +36,11 @@ export function createSessionId(): string {
 }
 
 export async function injectDebuggerScriptIntoTab(tabId: number): Promise<void> {
-  if (!chrome.scripting?.executeScript) return;
+  if (!chrome.scripting?.executeScript)
+    throw new Error("Page capture is unavailable in this browser.");
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: [CONTENT_BRIDGE_FILE] });
-    await chrome.scripting.executeScript({
+    await executeDebuggerScript({ target: { tabId }, files: [CONTENT_BRIDGE_FILE] });
+    await executeDebuggerScript({
       target: { tabId },
       world: "MAIN",
       files: [PAGE_RUNTIME_FILE],
@@ -26,5 +52,5 @@ export async function injectDebuggerScriptIntoTab(tabId: number): Promise<void> 
 }
 
 export function isInjectablePageUrl(url: string): boolean {
-  return url.startsWith("http://") || url.startsWith("https://");
+  return captureTargetError(url) === null;
 }

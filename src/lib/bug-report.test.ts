@@ -96,6 +96,15 @@ describe("buildIssueUrl", () => {
     expect(url.length).toBeLessThanOrEqual(7000);
     expect(decodeURIComponent(url)).toContain("truncated");
   });
+
+  it("does not put debug entries in the prefilled issue URL", () => {
+    const data = makeData({
+      debugLog: { enabled: true, entries: [{ at: 1234, event: "session.start.requested" }] },
+    });
+    const url = buildIssueUrl(HOMEPAGE, buildEnvironmentBlock(data));
+    expect(decodeURIComponent(url)).not.toContain("session.start.requested");
+    expect(decodeURIComponent(url)).not.toContain("debugLog");
+  });
 });
 
 describe("buildFullDiagnostics", () => {
@@ -107,5 +116,15 @@ describe("buildFullDiagnostics", () => {
     expect(parsed.errors[0]).toMatchObject({ context: "c", message: "m", stack: "trace" });
     expect(parsed.settings).toHaveProperty("captures");
     expect(parsed.environment.version).toBe("0.4.0");
+  });
+
+  it("includes an optional debug snapshot only in the full copied report", () => {
+    const debugLog = {
+      enabled: false,
+      entries: [{ at: 1234, event: "session.start.requested" }],
+    };
+    const parsed = JSON.parse(buildFullDiagnostics(makeData({ debugLog })));
+    expect(parsed.debugLog).toEqual(debugLog);
+    expect(JSON.parse(buildFullDiagnostics(makeData()))).not.toHaveProperty("debugLog");
   });
 });
