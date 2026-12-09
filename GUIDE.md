@@ -66,10 +66,12 @@ Stop and save any active capture before either reload action. Reloading can clos
 
 The popup has per-session switches for **Console**, **Network**, **Interactions**, **DOM snapshots**, **Video recording**, and experimental **Session replay**. Detailed settings are in the extension **Options** page (`chrome://extensions` → Browser Recorder → Extension options). Network captures XHR/fetch plus WebSocket and SSE; those latter two are grouped with Network, not independently toggled. Network body capture, response-body capture, URL exclusions, and custom header redaction are configured in Options and take effect for subsequent capture. Credential-like headers are omitted and recognised sensitive URL/body values are automatically redacted during capture; this does not guarantee that every secret is found or that other artifacts are safe.
 
-**Known limitation:** turning off **Console** or **Interactions** does not currently
-prevent their collection or local storage. Do not treat those capture switches
-as privacy boundaries. Exclude unwanted channel data using **Include in export**,
-and separately review notes and other artifacts before sharing.
+Turning off **Console** or **Interactions** prevents new events from that channel
+from entering its capture queue or local event storage. Per-session switches apply
+to the next session; continuous capture uses saved defaults when it attaches to a
+page. This does not delete older recordings or suppress independent channels such
+as screenshots, DOM snapshots, video, or replay. **Include in export** is a separate
+sharing control; review notes and all included artifacts before sharing.
 
 ![Options](docs/screenshots/options.png)
 

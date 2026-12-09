@@ -19,6 +19,8 @@ import {
 
 interface PageRuntimeConfig {
   fullSelectorPath?: boolean;
+  console?: boolean;
+  interactions?: boolean;
   /** Capture Web Vitals / long tasks / resource timing / memory / fps (beta). */
   performance?: boolean;
   network?: NetworkCapturePolicyInput;
@@ -43,7 +45,7 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
 
   const diagnostics = createPageDiagnostics(window);
   const reporter = diagnostics.createReporter(createNonFatalReporter());
-  const { enqueueEvent, flushEventQueue } = createEventQueue({
+  const { enqueueEvent, flushEventQueue, discardEvents } = createEventQueue({
     recordQueuedEvent: diagnostics.recordQueuedEvent,
     recordFlushedBatch: diagnostics.recordFlushedBatch,
   });
@@ -54,6 +56,7 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
     target: string | undefined,
     metadata?: Record<string, unknown>
   ) => {
+    if (currentConfig.interactions === false) return;
     diagnostics.recordActionEvent();
     enqueueEvent({
       kind: "action",
@@ -65,6 +68,7 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
   };
 
   const postConsole = (level: ConsoleLevel, args: unknown[]) => {
+    if (currentConfig.console === false) return;
     diagnostics.recordConsoleEvent();
     const serializedArgs: string[] = [];
     for (const arg of args) {
@@ -134,14 +138,6 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
     enqueueEvent({ kind: "performance", ...payload });
   };
 
-  installActionAndNavigationCapture({
-    postAction,
-    fullSelectorPath: config.fullSelectorPath ?? true,
-  });
-
-  installConsoleCapture({ reporter, postConsole });
-  installUncaughtExceptionCapture({ reporter, postConsole });
-
   try {
     installNetworkCapture(
       { diagnostics, reporter, policy, postNetwork },
@@ -152,10 +148,39 @@ export function installDebuggerPageRuntime(config: PageRuntimeConfig = {}): void
   }
 
   let performanceInstalled = false;
+  let consoleInstalled = false;
+  let interactionsInstalled = false;
   const updateConfig = (next: PageRuntimeConfig) => {
     currentConfig = next;
     Object.assign(policy, compileNetworkCapturePolicy(next.network));
     configureCaptureRedaction(next.network?.redaction, next.network?.redactionKey);
+    if (next.console === false || next.interactions === false) {
+      // Do not let queued events survive a disable/re-enable before the next flush.
+      discardEvents((event) => {
+        if (typeof event !== "object" || event === null || !("kind" in event)) return false;
+        return (
+          (next.console === false && event.kind === "console") ||
+          (next.interactions === false && event.kind === "action")
+        );
+      });
+    }
+    if (next.interactions !== false && !interactionsInstalled) {
+      installActionAndNavigationCapture({
+        postAction,
+        fullSelectorPath: next.fullSelectorPath ?? true,
+        isEnabled: () => currentConfig.interactions !== false,
+      });
+      interactionsInstalled = true;
+    }
+    if (next.console !== false && !consoleInstalled) {
+      installConsoleCapture({ reporter, postConsole });
+      installUncaughtExceptionCapture({
+        reporter,
+        postConsole,
+        isEnabled: () => currentConfig.console !== false,
+      });
+      consoleInstalled = true;
+    }
     if (next.performance && !performanceInstalled) {
       try {
         installPerformanceCapture({ reporter, postPerformance });

@@ -1690,10 +1690,11 @@ async function startRingOnTab(tabId: number): Promise<void> {
     // a fresh one — so returning to a tab picks up its history.
     ensureRingBuffer(tabId, tab.url, tab.title);
 
-    // The ring honors the performance beta toggle so always-on capture matches
-    // what an explicit session would collect.
+    // Always-on capture uses the saved channel settings.
     const { captureConfig, networkFilter } = await getSettings();
     const { sessionId: dbgId } = await debuggerBridge.startSession(tabId, {
+      console: captureConfig.console,
+      interactions: captureConfig.interactions,
       fullSelectorPath: true,
       performance: captureConfig.performance,
       network: networkFilter,

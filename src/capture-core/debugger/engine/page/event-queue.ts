@@ -59,8 +59,19 @@ export function createEventQueue(input: EventQueueDiagnostics = {}): EventQueue 
     scheduleEventFlush();
   };
 
+  const discardEvents = (shouldDiscard: (event: unknown) => boolean) => {
+    let retained = 0;
+    for (const event of eventQueue) {
+      if (!shouldDiscard(event)) {
+        eventQueue[retained++] = event;
+      }
+    }
+    eventQueue.length = retained;
+  };
+
   return {
     enqueueEvent,
     flushEventQueue,
+    discardEvents,
   };
 }

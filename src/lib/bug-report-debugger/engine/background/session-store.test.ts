@@ -144,4 +144,69 @@ describe("private capture configuration recovery", () => {
     expect(configs[one.sessionId]).toBeUndefined();
     expect(configs[two.sessionId]).toBeDefined();
   });
+
+  it.each([
+    { console: false, interactions: false },
+    { console: false, interactions: true },
+    { console: true, interactions: false },
+    { console: true, interactions: true },
+  ])("enforces channel switches before retention and after recovery: %j", async (channels) => {
+    let store = createDebuggerSessionStore();
+    const { sessionId } = await store.startSession(
+      { captureTabId: 7, captureType: "screenshot" },
+      channels
+    );
+    const events = [
+      { kind: "console", timestamp: Date.now(), level: "log", message: "private-console" },
+      { kind: "action", timestamp: Date.now(), actionType: "click", target: "private-target" },
+      { kind: "network", timestamp: Date.now(), method: "GET", url: "https://example.test/" },
+    ];
+    const expected = events.filter(
+      (event) =>
+        !(event.kind === "console" && !channels.console) &&
+        !(event.kind === "action" && !channels.interactions)
+    );
+    for (let recovery = 0; recovery < 2; recovery++) {
+      expect(await store.appendPageEvents(7, events)).toMatchObject(expected);
+      await vi.advanceTimersByTimeAsync(250);
+      const snapshot = await store.getSessionSnapshot(sessionId);
+      if (!channels.console) expect(JSON.stringify(snapshot)).not.toContain("private-console");
+      if (!channels.interactions) expect(JSON.stringify(snapshot)).not.toContain("private-target");
+      store = createDebuggerSessionStore();
+      await store.ensureDebuggerScriptForTab(7, "https://example.test/next");
+      expect(handoffs.at(-1)).toMatchObject(channels);
+    }
+    const saved = JSON.stringify(persisted[DEBUGGER_SESSIONS_STORAGE_KEY]);
+    if (!channels.console) expect(saved).not.toContain("private-console");
+    if (!channels.interactions) expect(saved).not.toContain("private-target");
+  });
+
+  it("does not seed disabled channels from a preceding capture's lookback", async () => {
+    const store = createDebuggerSessionStore();
+    await store.startSession({ captureTabId: 7, captureType: "screenshot" });
+    await store.appendPageEvents(7, [
+      { kind: "console", timestamp: Date.now(), level: "log", message: "old-console" },
+      { kind: "action", timestamp: Date.now(), actionType: "click", target: "old-target" },
+    ]);
+    const { sessionId } = await store.startSession(
+      { captureTabId: 7, captureType: "screenshot", instantReplayLookbackMs: 60_000 },
+      { console: false, interactions: false }
+    );
+    expect((await store.getSessionSnapshot(sessionId))?.events).toEqual([]);
+  });
+
+  it("rejects events from tabs without an active capture", async () => {
+    const store = createDebuggerSessionStore();
+    expect(
+      await store.appendPageEvents(8, [
+        { kind: "console", timestamp: Date.now(), level: "log", message: "unsolicited" },
+      ])
+    ).toEqual([]);
+    const { sessionId } = await store.startSession({
+      captureTabId: 8,
+      captureType: "screenshot",
+      instantReplayLookbackMs: 60_000,
+    });
+    expect((await store.getSessionSnapshot(sessionId))?.events).toEqual([]);
+  });
 });

@@ -107,10 +107,13 @@ also removes matching resource-timing entries before exported summaries and
 timelines are generated; this does not remove independently captured page
 content, user notes, screenshots, DOM, or replay that happen to contain it.
 
-The Console and Interactions capture switches currently do not prevent their
-collection or local storage. Do not rely on those switches to avoid capturing
-sensitive data. Export inclusion controls can omit the channel data, but notes
-and independently captured artifacts must still be reviewed separately.
+Console and Interactions capture switches prevent new events from the disabled
+channel from entering capture queues and local event storage. Explicit sessions
+use their per-session switches; continuous capture uses saved defaults when it
+attaches to a page. Earlier versions could store these events despite disabled
+switches; this fix does not erase existing data. These controls do not suppress
+independent screenshots, DOM snapshots, video, replay, notes, or diagnostics.
+Export inclusion is separate from collection; review all included artifacts.
 
 The network sanitizer does not generally sanitize screenshots, video, DOM
 snapshots, console output, interaction metadata, other performance fields,

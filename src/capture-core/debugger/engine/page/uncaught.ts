@@ -3,13 +3,16 @@ import type { ConsoleLevel, Reporter } from "./types";
 interface UncaughtCaptureInput {
   reporter: Reporter;
   postConsole: (level: ConsoleLevel, args: unknown[]) => void;
+  isEnabled: () => boolean;
 }
 
 export function installUncaughtExceptionCapture({
   reporter,
   postConsole,
+  isEnabled,
 }: UncaughtCaptureInput): void {
   window.addEventListener("error", (event) => {
+    if (!isEnabled()) return;
     try {
       const msg =
         event.error instanceof Error
@@ -22,6 +25,7 @@ export function installUncaughtExceptionCapture({
   });
 
   window.addEventListener("unhandledrejection", (event) => {
+    if (!isEnabled()) return;
     try {
       const reason = event.reason;
       const msg =

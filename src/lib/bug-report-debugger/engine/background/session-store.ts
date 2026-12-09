@@ -33,7 +33,7 @@ export interface DebuggerSessionStore {
     payload: StartSessionPayload,
     config?: BridgeCaptureConfig
   ): Promise<{ sessionId: string; startedAt: number }>;
-  appendPageEvents(tabId: number, rawEvents: unknown[]): Promise<void>;
+  appendPageEvents(tabId: number, rawEvents: unknown[]): Promise<DebuggerEvent[]>;
   getSessionSnapshot(sessionId: string): Promise<DebuggerSessionSnapshot | null>;
   markSessionRecordingStarted(payload: {
     sessionId: string;
@@ -174,7 +174,14 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
         captureType: payload.captureType,
         startedAt,
         recordingStartedAt: payload.captureType === "screenshot" ? startedAt : null,
-        events: lookbackMs > 0 ? consumeInstantReplay(payload.captureTabId, lookbackMs) : [],
+        events:
+          lookbackMs > 0
+            ? consumeInstantReplay(payload.captureTabId, lookbackMs).filter(
+                (event) =>
+                  !(event.kind === "console" && config?.console === false) &&
+                  !(event.kind === "action" && config?.interactions === false)
+              )
+            : [],
       };
       const previous = tabToSession.get(payload.captureTabId);
       if (previous) privateConfigs.delete(previous);
@@ -203,14 +210,21 @@ export function createDebuggerSessionStore(): DebuggerSessionStore {
 
     async appendPageEvents(tabId, rawEvents) {
       await ensureLoaded();
-      if (!Array.isArray(rawEvents) || rawEvents.length === 0) return;
+      if (!Array.isArray(rawEvents) || rawEvents.length === 0) return [];
+      const sessionId = tabToSession.get(tabId);
+      if (!sessionId) return [];
+      const config = privateConfigs.get(sessionId);
       const normalized: DebuggerEvent[] = [];
       for (const raw of rawEvents) {
         const e = normalizeDebuggerEvent(raw);
-        if (e) normalized.push(e);
+        if (!e) continue;
+        if (e.kind === "console" && config?.console === false) continue;
+        if (e.kind === "action" && config?.interactions === false) continue;
+        normalized.push(e);
       }
       appendEventsToRecentBuffer(tabId, normalized);
       appendEventsToSession(tabId, normalized);
+      return normalized;
     },
 
     async getSessionSnapshot(sessionId) {

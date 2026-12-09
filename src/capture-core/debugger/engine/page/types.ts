@@ -7,6 +7,7 @@ export interface Reporter {
 export interface EventQueue {
   enqueueEvent: (event: unknown) => void;
   flushEventQueue: () => void;
+  discardEvents: (shouldDiscard: (event: unknown) => boolean) => void;
 }
 
 export interface PageRuntimeDiagnostics {

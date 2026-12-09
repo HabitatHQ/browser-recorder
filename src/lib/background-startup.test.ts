@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BACKGROUND_LISTENER_FLAG } from "../capture-core/debugger/constants";
+import {
+  BACKGROUND_LISTENER_FLAG,
+  PAGE_EVENTS_MESSAGE,
+  PAGE_EVENT_MESSAGE,
+} from "../capture-core/debugger/constants";
+import type { DebuggerRuntimeMessage } from "../capture-core/debugger/types";
 import { type BgMessage, type BgResponse, DEFAULT_CAPTURE_CONFIG, type Session } from "./types";
 
 type Listener = (
-  message: BgMessage,
+  message: BgMessage | DebuggerRuntimeMessage,
   sender: object,
   reply: (response: BgResponse<unknown>) => void
 ) => boolean | undefined;
@@ -50,10 +55,10 @@ async function startBackground() {
   vi.stubGlobal("defineBackground", (main: () => void) => main());
   // Each test exercises a fresh worker's module initialization and message gate.
   await import("../entrypoints/background");
-  const send = <T>(message: BgMessage) => {
+  const send = <T>(message: BgMessage | DebuggerRuntimeMessage, sender: object = {}) => {
     const { promise, resolve } = Promise.withResolvers<BgResponse<T>>();
     for (const listener of listeners) {
-      if (listener(message, {}, (response) => resolve(response as BgResponse<T>))) break;
+      if (listener(message, sender, (response) => resolve(response as BgResponse<T>))) break;
     }
     return promise;
   };
@@ -157,5 +162,65 @@ describe("session startup", () => {
     expect(await bg.send({ type: "get-session" })).toEqual({ ok: true, data: null });
     expect(bg.local.data.crashSession).toBeUndefined();
     expect(bg.session.data.session).toBeUndefined();
+  });
+
+  it("drops disabled events before counters and OPFS, including single-event messages", async () => {
+    const bg = await startBackground();
+    const files = new Map<string, string>();
+    vi.stubGlobal("navigator", {
+      storage: {
+        getDirectory: async () => ({
+          getFileHandle: async (name: string) => ({
+            getFile: async () => new Blob([files.get(name) ?? ""]),
+            createWritable: async () => ({
+              write: async ({ data }: { data: Uint8Array }) => {
+                files.set(name, (files.get(name) ?? "") + new TextDecoder().decode(data));
+              },
+              close: async () => {},
+            }),
+          }),
+        }),
+      },
+    });
+    const started = await bg.send<Session>({
+      type: "start-session",
+      captureConfig: { ...captureConfig, console: false, interactions: false },
+    });
+    if (!started.ok) throw new Error(started.error);
+    const consoleEvent = {
+      kind: "console",
+      timestamp: Date.now(),
+      level: "log",
+      message: "disabled-console",
+    };
+    const actionEvent = {
+      kind: "action",
+      timestamp: Date.now(),
+      actionType: "click",
+      target: "disabled-target",
+    };
+    const networkEvent = {
+      kind: "network",
+      timestamp: Date.now(),
+      method: "GET",
+      url: "https://example.test/kept",
+    };
+    await bg.send(
+      { type: PAGE_EVENTS_MESSAGE, payload: { events: [consoleEvent, actionEvent, networkEvent] } },
+      { tab: { id: 1 } }
+    );
+    await bg.send(
+      { type: PAGE_EVENT_MESSAGE, payload: { event: consoleEvent } },
+      { tab: { id: 1 } }
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    const counts = await bg.send<{ console: number; interactions: number; network: number }>({
+      type: "get-counts",
+    });
+    expect(counts).toMatchObject({ ok: true, data: { console: 0, interactions: 0, network: 1 } });
+    const stored = [...files.values()].join("");
+    expect(stored).toContain(networkEvent.url);
+    expect(stored).not.toContain(consoleEvent.message);
+    expect(stored).not.toContain(actionEvent.target);
   });
 });

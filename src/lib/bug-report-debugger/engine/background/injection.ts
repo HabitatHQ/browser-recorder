@@ -1,6 +1,8 @@
 import type { NetworkCapturePolicyInput } from "@/capture-core/debugger/engine/page/network/policy";
 
 export interface BridgeCaptureConfig {
+  console?: boolean;
+  interactions?: boolean;
   fullSelectorPath?: boolean;
   performance?: boolean;
   network?: NetworkCapturePolicyInput;

@@ -7,12 +7,14 @@ interface ActionCaptureInput {
     metadata?: Record<string, unknown>
   ) => void;
   fullSelectorPath?: boolean;
+  isEnabled: () => boolean;
 }
 
 export function installActionAndNavigationCapture(input: ActionCaptureInput): void {
-  const { postAction, fullSelectorPath = true } = input;
+  const { postAction, fullSelectorPath = true, isEnabled } = input;
 
   const postNavigationBreadcrumb = (mode: string) => {
+    if (!isEnabled()) return;
     postAction("navigation", "window", {
       mode,
       url: location.href,
@@ -70,6 +72,7 @@ export function installActionAndNavigationCapture(input: ActionCaptureInput): vo
   };
 
   const delegatedListener = (event: Event) => {
+    if (!isEnabled()) return;
     if (event.type !== "click" && event.type !== "input" && event.type !== "change") {
       return;
     }

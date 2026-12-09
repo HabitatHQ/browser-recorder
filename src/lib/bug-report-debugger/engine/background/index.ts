@@ -22,8 +22,7 @@ export interface DebuggerBridge {
   discardSession(sessionId: string): Promise<void>;
 }
 
-// Called with raw event objects after they've been appended to the store.
-// Used by background.ts to keep the app-level SessionCounts in sync.
+// Only accepted, normalized events may reach app counts, OPFS, or ring storage.
 type RawEventsCallback = (tabId: number, events: unknown[]) => void;
 
 export function registerDebuggerBackgroundListeners(
@@ -59,15 +58,15 @@ export function registerDebuggerBackgroundListeners(
           break;
         case PAGE_EVENT_MESSAGE:
           if (typeof tabId === "number") {
-            await store.appendPageEvents(tabId, [message.payload.event]);
-            onRawEvents?.(tabId, [message.payload.event]);
+            const events = await store.appendPageEvents(tabId, [message.payload.event]);
+            onRawEvents?.(tabId, events);
           }
           reply({ ok: true, data: undefined });
           break;
         case PAGE_EVENTS_MESSAGE:
           if (typeof tabId === "number") {
-            await store.appendPageEvents(tabId, message.payload.events);
-            onRawEvents?.(tabId, message.payload.events);
+            const events = await store.appendPageEvents(tabId, message.payload.events);
+            onRawEvents?.(tabId, events);
           }
           reply({ ok: true, data: undefined });
           break;

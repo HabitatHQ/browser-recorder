@@ -89,10 +89,12 @@ Credential-like headers are omitted and recognised sensitive URL/body values are
 automatically redacted during capture; this does not guarantee every secret is
 found or other artifacts are safe.
 
-**Known limitation:** turning off **Console** or **Interactions** does not currently
-prevent their collection or local storage. Do not treat those capture switches
-as privacy boundaries. Exclude unwanted channel data using **Include in export**,
-and separately review notes and other artifacts before sharing.
+Turning off **Console** or **Interactions** prevents new events from that channel
+from entering its capture queue or local event storage. Per-session switches apply
+to the next session; continuous capture uses saved defaults when it attaches to a
+page. This does not delete older recordings or suppress independent channels such
+as screenshots, DOM snapshots, video, or replay. **Include in export** is a separate
+sharing control; review notes and all included artifacts before sharing.
 
 ![Options](../../assets/screenshots/options.png)
 
